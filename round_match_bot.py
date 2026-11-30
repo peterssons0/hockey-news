@@ -107,7 +107,7 @@ def fetch_matches():
     for item in SWEHOCKEY_SCHEDULES:
         url = f"https://stats.swehockey.se/ScheduleAndResults/Schedule/{item['season_id']}"
         try:
-            r = requests.get(url, headers=headers, timeout=25)
+            r = requests.get(url, headers=headers, timeout=20)
             r.raise_for_status()
             soup = BeautifulSoup(r.text, "html.parser")
 
@@ -243,8 +243,7 @@ def build_fallback_text(match, quotes):
 
 
 def generate_match_reflection(match, quotes):
-    fallback_body = build_fallback_text(match, quotes)
-    fallback = f"{fallback_body}\n{match['url']}" if match["url"] else fallback_body
+    fallback = build_fallback_text(match, quotes)
 
     if not GEMINI_API_KEY:
         print("Varning: GEMINI_API_KEY saknas, använder fallback.")
@@ -255,8 +254,9 @@ def generate_match_reflection(match, quotes):
     prompt = (
         "Skriv en skarp, levande och engagerande inför-matchen-analys på svenska för en hockeychatt på Discord. "
         "Skriv utan rubrik och utan länk i 5–7 meningar uppdelat på 1–2 korta stycken med naturlig snacketon och glimt i ögat. "
-        "Förklara varför just den här matchen sticker ut i omgången, vad som står på spel och vilka matchbilder/nycklar som avgör. "
-        "Väv bara in fakta eller citat som faktiskt finns i underlaget nedan – hitta inte på något.\n\n"
+        "Du får använda 1–2 sparsamma, passande emojis (inte överdrivet). "
+        "Förklara vad som står på spel och vilka matchbilder eller nycklar som avgör. "
+        "Håll dig strikt till Liga, Match, Tid och underlaget nedan – hitta inte på matcher, turneringar, resultat, skador eller citat som inte står där.\n\n"
         f"Liga: {match['league']}\n"
         f"Match: {match['home']} vs {match['away']}\n"
         f"Tid: {match['start_time'] or 'Ej angiven'}\n\n"
@@ -265,16 +265,16 @@ def generate_match_reflection(match, quotes):
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
+        f"gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
     )
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
-    retry_delays = [3, 7, 15]
+    retry_delays = [2, 4]
 
     for attempt, delay in enumerate([0] + retry_delays):
         if delay:
             time.sleep(delay)
         try:
-            r = requests.post(url, json=payload, timeout=25)
+            r = requests.post(url, json=payload, timeout=20)
             if r.status_code in (429, 503):
                 print(f"Gemini HTTP {r.status_code} (försök {attempt + 1})")
                 continue
@@ -284,8 +284,7 @@ def generate_match_reflection(match, quotes):
             data = r.json()
             text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
             text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
-            if match["url"]:
-                return f"{text}\n{match['url']}"
+            text = re.sub(r"https?://\S+", "", text).strip()
             return text
         except Exception as exc:
             print(f"Gemini-fel (försök {attempt + 1}): {exc}")
