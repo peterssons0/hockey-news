@@ -42,7 +42,7 @@ PROFILE_CLUBS = [
     "skellefteå", "frölunda", "färjestad", "luleå", "brynäs",
     "djurgården", "hv71", "leksand", "rögl", "växjö", "linköping",
     "malmö", "timrå", "örebro", "björklöven", "modo", "aik",
-    "södertälje", "kalmar", "karlskoga", "mora", "oskarshamn", "västerås"
+    "södertälje", "kalmar", "karlskoga", "mora", "oskarshamn", "västerås", "visby"
 ]
 
 INTERESTING_KEYWORDS = [
@@ -50,6 +50,10 @@ INTERESTING_KEYWORDS = [
     "värvar", "kedja", "målvakt", "powerplay", "boxplay", "svit",
     "förlustsvit", "vinstsvit", "press", "krav", "säger", "utspel",
     "tränare", "lämnar", "sparkas", "kapten", "måltorka", "petad", "form", "derby"
+]
+
+WOMEN_EXCLUDE_TERMS = [
+    "sdhl", "damkronorna", "sde", "damernas", "damlag", "damhockey", "u18", "jvm"
 ]
 
 
@@ -145,7 +149,7 @@ def split_game_teams(game_str):
 
 def team_search_terms(team_name):
     cleaned = re.sub(
-        r"\b(hc|if|ik|sk|hk|hf|bk|vikings|lakers|hockey)\b",
+        r"\b(hc|if|ik|sk|hk|hf|bk|vikings|lakers|hockey|roma)\b",
         "",
         team_name.lower(),
     ).strip()
@@ -153,6 +157,8 @@ def team_search_terms(team_name):
         return ["djurgården", "djurgårdens", "dif"]
     if "björklöven" in cleaned:
         return ["björklöven", "löven"]
+    if "visby" in cleaned:
+        return ["visby/roma", "visby"]
     if not cleaned:
         return [team_name.lower()]
     terms = {cleaned}
@@ -389,8 +395,10 @@ def load_recent_articles():
             summary = clean_text(entry.get("summary", ""))
             if "✓" in summary or "✓" in title:
                 continue
+            combined = f"{title} {summary}".lower()
+            if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", combined) for w in WOMEN_EXCLUDE_TERMS):
+                continue
             if title or summary:
-                combined = f"{title} {summary}".lower()
                 kw_hits = sum(1 for kw in INTERESTING_KEYWORDS if kw in combined)
                 articles.append({
                     "source": feed_info["source"],
@@ -451,22 +459,26 @@ def discover_available_models():
         for m in data.get("models", []):
             methods = m.get("supportedGenerationMethods", [])
             name = m.get("name", "").replace("models/", "")
-            if "generateContent" in methods and "flash" in name.lower():
+            low = name.lower()
+            if (
+                "generateContent" in methods
+                and "flash" in low
+                and not any(bad in low for bad in ("tts", "image", "audio", "lite"))
+            ):
                 available.append(name)
 
         preferred_order = [
             "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
             "gemini-2.0-flash",
-            "gemini-3.8-flash",
+            "gemini-flash-latest",
         ]
         ordered = [m for m in preferred_order if m in available]
         for m in available:
             if m not in ordered:
                 ordered.append(m)
-        return ordered[:5]
+        return ordered[:4]
     except Exception:
-        return ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash"]
+        return ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
 
 
 def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders):
@@ -507,8 +519,8 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
         clean_q = re.sub(r'^[^:"]{2,35}:\s*"[^"]+"\s*:\s*', "", quotes[0]["summary"]).strip()
         clean_q = re.sub(r"\s+\.", ".", clean_q)
         p2 = (
-            f"{clean_q} Den typen av frånvaro eller förändring brukar märkas direkt i hur "
-            f"tränarstaben matchar kedjorna och vilka spelare som får kliva upp i större roller."
+            f"{clean_q} Det här sätter en tydlig bakgrund inför nedsläpp, där båda lagen vill "
+            f"få träff i forecheckingen och sätta tonen direkt i första perioden."
         )
     elif home_leaders or away_leaders:
         sec_title = "**Nyckelspelare**"
@@ -590,7 +602,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         f"Nyhetsunderlag:\n{quotes_block}"
     )
 
-    models_to_try = discover_available_models() or ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash"]
+    models_to_try = discover_available_models() or ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
 
     for model_name in models_to_try:
