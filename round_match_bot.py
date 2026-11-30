@@ -60,8 +60,11 @@ def clean_text(raw):
 def short_team_name(team_name):
     if not team_name:
         return ""
-    if "djurgården" in team_name.lower():
+    low = team_name.lower()
+    if "djurgården" in low:
         return "Djurgården"
+    if "björklöven" in low:
+        return "Björklöven"
     cleaned = re.sub(
         r"\b(if|hc|ik|sk|hk|hf|bk|hockey)\b",
         "",
@@ -233,7 +236,7 @@ def fetch_team_standings():
                     clean_text(cell.get_text(" ", strip=True))
                     for cell in tr.select("th, td")
                 ]
-                if len(row_cells) < 7:
+                if len(row_cells) < 5:
                     continue
                 if not re.match(r"^\d{1,2}$", row_cells[0]):
                     continue
@@ -244,21 +247,17 @@ def fetch_team_standings():
 
                 rank_val = int(row_cells[0])
                 after = row_cells[2:]
-
-                # Swehockey standings-kolumner efter laget: GP, W, OTW, OTL, L, G (GF:GA), +/-, Pts
                 goals_val = next((c.replace(" ", "") for c in after if re.match(r"^\d+\s*:\s*\d+$", c)), "")
-                ints = [int(c) for c in after if re.match(r"^[+-]?\d+$", c)]
 
-                gp_val = ints[0] if len(ints) >= 1 and 1 <= ints[0] <= 60 else None
-                pts_val = ints[-1] if len(ints) >= 2 and 0 <= ints[-1] <= 160 else None
+                # Endast rimliga positiva poäng (undvik 0 som felaktig standard)
+                pos_ints = [int(c) for c in after if re.match(r"^\d+$", c)]
+                pts_val = pos_ints[-1] if pos_ints and pos_ints[-1] > 0 else None
 
                 stats_by_row.append({
                     "team": team_val,
                     "rank": rank_val,
-                    "gp": gp_val,
                     "pts": pts_val,
                     "goals": goals_val,
-                    "raw_cells": row_cells,
                 })
     except Exception as exc:
         print(f"Kunde inte hämta SHL-tabell: {exc}")
@@ -273,7 +272,7 @@ def get_team_stat_obj(team_name, standings_rows):
             if row["pts"] is not None:
                 parts.append(f"{row['pts']} poäng")
             if row["goals"]:
-                parts.append(f"målskillnad {row['goals']}")
+                parts.append(f"mål {row['goals']}")
             return {
                 "found": True,
                 "rank": row["rank"],
@@ -286,7 +285,7 @@ def get_team_stat_obj(team_name, standings_rows):
         "rank": None,
         "pts": None,
         "goals": "",
-        "summary": "ingen tabellrad hittad",
+        "summary": "",
     }
 
 
@@ -319,7 +318,6 @@ def fetch_scoring_leaders():
     except Exception as exc:
         print(f"Kunde inte hämta poängliga: {exc}")
 
-    print(f"Hämtade {len(players)} spelare från poängligan.")
     return players
 
 
@@ -416,7 +414,6 @@ def discover_available_models():
     try:
         r = requests.get(url, timeout=15)
         if not r.ok:
-            print(f"Kunde inte lista Gemini-modeller: HTTP {r.status_code}")
             return []
         data = r.json()
         available = []
@@ -426,7 +423,6 @@ def discover_available_models():
             if "generateContent" in methods and "flash" in name.lower():
                 available.append(name)
 
-        # Prioritera stabila flash-modeller först, sedan preview
         preferred_order = [
             "gemini-2.5-flash",
             "gemini-2.5-flash-lite",
@@ -437,70 +433,52 @@ def discover_available_models():
         for m in available:
             if m not in ordered:
                 ordered.append(m)
-        print(f"Tillgängliga Flash-modeller på nyckeln: {ordered[:5]}")
         return ordered[:5]
-    except Exception as exc:
-        print(f"Fel vid listning av Gemini-modeller: {exc}")
+    except Exception:
         return ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash"]
 
 
-def build_clean_fallback(match, home_stat_obj, away_stat_obj, home_leaders, away_leaders):
+def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders):
     home_short = short_team_name(match["home"])
     away_short = short_team_name(match["away"])
 
     h_rank = home_stat_obj.get("rank")
     a_rank = away_stat_obj.get("rank")
-    h_pts = home_stat_obj.get("pts")
-    a_pts = away_stat_obj.get("pts")
 
     if h_rank is not None and a_rank is not None:
-        pts_text = f" på {h_pts} respektive {a_pts} poäng" if (h_pts is not None and a_pts is not None) else ""
         p1 = (
-            f"Det är precis den här typen av SHL-kvällar som avslöjar vad som faktiskt sitter i väggarna "
-            f"hos en spelartrupp. {home_short} går in i omgången som {h_rank}:a och {away_short} som "
-            f"{a_rank}:a{pts_text}, vilket gör att marginalerna är minimala från första nedsläpp. "
-            f"I det här skedet av grundserien handlar det mindre om att bjuda på skönspel i mittzon och "
-            f"mer om att vinna de tunga närkamperna längs sargerna och våga hålla i pucken under press."
+            f"{home_short} ligger på plats {h_rank} och {away_short} på plats {a_rank} i SHL. "
+            f"Det är inget läge där något av lagen har råd att slarva bort poäng på slarviga "
+            f"uppspel eller tveksamma beslut i egen zon."
         )
     else:
-        p1 = (
-            f"Det är laddat för en viktig SHL-kväll när {home_short} tar emot {away_short}. "
-            f"När poängen börjar väga allt tyngre i tabellen blir ingången i matchen helt avgörande – "
-            f"det lag som sätter standarden i första bytena tvingar motståndaren att jaga från start."
-        )
+        p1 = f"{home_short} tar emot {away_short} i SHL med viktiga poäng på spel."
 
     if home_leaders or away_leaders:
-        sec_title = "**Spelarna i fokus & nyckelnamn**"
-        lead_h = home_leaders[0] if home_leaders else f"{home_short}s toppkedja"
-        lead_a = away_leaders[0] if away_leaders else f"{away_short}s spets"
-        p2 = (
-            f"Tittar man på spelarna som ska driva matchbilden framåt ligger mycket ansvar på {lead_h} "
-            f"i hemmalaget, medan {away_short} lutar sig tungt mot {lead_a} när lägena väl dyker upp. "
-            f"Samtidigt räcker det sällan med att en enda lina levererar i SHL: när motståndaren matchar "
-            f"sina bästa defensiva backpar mot poängkungarna krävs det att breddspelarna kliver fram i "
-            f"de avgörande sekvenserna och tar betalt när chanserna bjuds."
-        )
+        sec_title = "**Nyckelspelare**"
+        parts = []
+        if home_leaders:
+            parts.append(f"{home_short}: {home_leaders[0]}.")
+        if away_leaders:
+            parts.append(f"{away_short}: {away_leaders[0]}.")
+        p2 = " ".join(parts)
+    elif quotes:
+        sec_title = "**Snack & läge**"
+        clean_q = re.sub(r'^[^:"]{2,35}:\s*"[^"]+"\s*:\s*', "", quotes[0]["summary"]).strip()
+        p2 = clean_q or quotes[0]["title"]
     else:
-        sec_title = "**Läget i truppen & snacket inför nedsläpp**"
-        p2 = (
-            f"Inför nedsläpp kretsar mycket kring hur båda lagen får ihop helheten över sextio minuter "
-            f"och undviker de där kostsamma dipparna i andra perioden. För de ledande pjäserna i både "
-            f"{home_short} och {away_short} handlar det om att kliva fram när det hettar till, sätta "
-            f"tonen i forecheckingen och driva upp tempot i omställningarna."
-        )
+        sec_title = "**Läget inför nedsläpp**"
+        p2 = f"Inget nytt skade- eller tränarbesked i flödet – fokus ligger på att få igång spelet från start."
 
     p3 = (
-        f"Mellan linjerna avgörs den här matchen i kampen om centrallinjen och disciplinen. "
-        f"Lyckas {home_short} etablera långa anfall med backar som fyller på och trafikerar framför "
-        f"{away_short}s målvakt, eller stänger gästerna ner ytorna och straffar hemmalaget i "
-        f"spelvändningarna? Med jämna styrkeförhållanden kan ett enda powerplay i tredje perioden "
-        f"bli det som tippar över hela kvällen."
+        f"Hur {home_short}s tryck i anfallszon möter {away_short}s omställningsspel, "
+        f"samt hur lagen hanterar utvisningar när det drar ihop sig."
     )
 
     return "\n".join([
         f"**Omgångens match: {home_short} – {away_short} ({match['start_time']})** 🏒",
         "",
-        "**Läget i tabellen & formen**",
+        "**Läget i tabellen**",
         p1,
         "",
         sec_title,
@@ -512,10 +490,11 @@ def build_clean_fallback(match, home_stat_obj, away_stat_obj, home_leaders, away
 
 
 def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders):
-    fallback = build_clean_fallback(match, home_stat_obj, away_stat_obj, home_leaders, away_leaders)
+    fallback = build_clean_fallback(
+        match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders
+    )
 
     if not GEMINI_API_KEY:
-        print("Varning: GEMINI_API_KEY saknas, använder fallback.")
         return fallback
 
     home_short = short_team_name(match["home"])
@@ -531,24 +510,22 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     leaders_away_str = ", ".join(away_leaders) if away_leaders else "Inga hämtade"
 
     second_heading = (
-        "**Spelarna i fokus & nyckelnamn**"
+        "**Nyckelspelare**"
         if (home_leaders or away_leaders)
-        else "**Läget i båset & snacket inför nedsläpp**"
+        else "**Snack & läge**"
     )
 
     prompt = (
-        "Skriv en välskriven, skarp inför-matchen-krönika på svenska (cirka 290–330 ord) för en hockeychatt på Discord. "
-        "Skriv med inspiration av en riktig svensk hockeyexpert som Sanny Lindström: taktisk blick för spelet mellan linjerna "
-        "(centrallinjen, ingångar i zon, målvaktsspel, powerplay och psykologin i omklädningsrummet), bra flyt och auktoritet. "
-        "REGLER:\n"
-        "1. Skriv ALDRIG ut antal spelade matcher i parenteser som '(plats 13, 20 matcher)' – väv in tabellplacering, poäng och poängledare naturligt i meningarna.\n"
-        "2. Om du nämner en nyhet eller tränarbyte från underlaget: skriv om det med egna ord i ett sammanhängande flöde, upprepa ALDRIG samma nyhet två gånger och klipp aldrig in halva citat.\n"
-        "3. Börja med en fetstilt rubrik (`**...**`) med lagnamn och matchtid, följt av exakt dessa 3 delrubriker i fetstil: "
-        f"**Läget i tabellen & formen**, {second_heading} och **Matchen i matchen**.\n"
-        "4. Inga länkar och max 1–2 sparsamma emojis. Håll dig strikt till fakta i underlaget nedan.\n\n"
+        "Skriv en välskriven, skarp inför-matchen-text på svenska (cirka 280–320 ord) för en hockeychatt på Discord. "
+        "Skriv med inspiration av en svensk hockeyexpert som Sanny Lindström: rakt, taktiskt och med flyt, "
+        "utan klyschor eller uppblåsta standardsvar. "
+        "Skriv INTE ut antal matcher i parenteser och påstå ALDRIG 0 poäng. "
+        "Börja med en fetstilt rubrik (`**...**`) och använd sedan exakt dessa 3 delrubriker i fetstil: "
+        f"**Läget i tabellen**, {second_heading} och **Matchen i matchen**. "
+        "Upprepa aldrig samma nyhet två gånger. Inga länkar och max 1–2 sparsamma emojis.\n\n"
         f"Match: {home_short} mot {away_short} ({match['start_time']})\n"
-        f"Tabell {home_short}: {home_stat_obj['summary']}\n"
-        f"Tabell {away_short}: {away_stat_obj['summary']}\n"
+        f"Tabell {home_short}: {home_stat_obj['summary'] or 'okänd'}\n"
+        f"Tabell {away_short}: {away_stat_obj['summary'] or 'okänd'}\n"
         f"Poängledare {home_short}: {leaders_home_str}\n"
         f"Poängledare {away_short}: {leaders_away_str}\n\n"
         f"Nyhetsunderlag:\n{quotes_block}"
@@ -571,7 +548,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
                     print(f"{model_name} HTTP {r.status_code} (försök {attempt + 1})")
                     continue
                 if not r.ok:
-                    print(f"{model_name} HTTP {r.status_code}: {r.text[:160]}")
+                    print(f"{model_name} HTTP {r.status_code}")
                     break
                 data = r.json()
                 text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
@@ -581,7 +558,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
             except Exception as exc:
                 print(f"{model_name}-fel (försök {attempt + 1}): {exc}")
 
-    print("Alla Gemini-försök misslyckades, använder ren fallback.")
+    print("Alla Gemini-försök misslyckades, använder fallback.")
     return fallback
 
 
@@ -624,9 +601,6 @@ def run():
     away_stat_obj = get_team_stat_obj(best_match["away"], standings_rows)
     home_leaders = find_team_top_players(best_match["home"], scoring_players, limit=2)
     away_leaders = find_team_top_players(best_match["away"], scoring_players, limit=2)
-
-    print(f"Statistik {best_match['home']}: {home_stat_obj['summary']} | Topp: {home_leaders}")
-    print(f"Statistik {best_match['away']}: {away_stat_obj['summary']} | Topp: {away_leaders}")
 
     quotes = find_matching_quotes(best_match["home"], best_match["away"], articles)
 
