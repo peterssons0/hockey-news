@@ -65,6 +65,8 @@ def short_team_name(team_name):
         return "Djurgården"
     if "björklöven" in low:
         return "Björklöven"
+    if "skellefteå" in low:
+        return "Skellefteå AIK"
     cleaned = re.sub(
         r"\b(if|hc|ik|sk|hk|hf|bk|hockey)\b",
         "",
@@ -73,6 +75,14 @@ def short_team_name(team_name):
     )
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned or team_name
+
+
+def genitive_team(team_short):
+    if team_short.endswith(("AIK", "HV71")):
+        return f"{team_short}:s"
+    if team_short.endswith("s"):
+        return team_short
+    return f"{team_short}s"
 
 
 def load_seen_matches():
@@ -231,6 +241,7 @@ def fetch_team_standings():
         soup = BeautifulSoup(r.text, "html.parser")
 
         for table in soup.select("table"):
+            pts_idx = None
             for tr in table.select("tr"):
                 row_cells = [
                     clean_text(cell.get_text(" ", strip=True))
@@ -238,6 +249,14 @@ def fetch_team_standings():
                 ]
                 if len(row_cells) < 5:
                     continue
+
+                lower_cells = [c.lower() for c in row_cells]
+                if any(h in ("pts", "poäng", "gp", "sp") for h in lower_cells):
+                    for i, h in enumerate(lower_cells):
+                        if h in ("pts", "poäng", "points"):
+                            pts_idx = i
+                    continue
+
                 if not re.match(r"^\d{1,2}$", row_cells[0]):
                     continue
 
@@ -249,8 +268,11 @@ def fetch_team_standings():
                 after = row_cells[2:]
                 goals_val = next((c.replace(" ", "") for c in after if re.match(r"^\d+\s*:\s*\d+$", c)), "")
 
-                pos_ints = [int(c) for c in after if re.match(r"^\d+$", c)]
-                pts_val = pos_ints[-1] if pos_ints and pos_ints[-1] > 0 else None
+                pts_val = None
+                if pts_idx is not None and pts_idx < len(row_cells) and re.match(r"^\d+$", row_cells[pts_idx]):
+                    val = int(row_cells[pts_idx])
+                    if val >= 5:
+                        pts_val = val
 
                 stats_by_row.append({
                     "team": team_val,
@@ -271,7 +293,7 @@ def get_team_stat_obj(team_name, standings_rows):
             if row["pts"] is not None:
                 parts.append(f"{row['pts']} poäng")
             if row["goals"]:
-                parts.append(f"mål {row['goals']}")
+                parts.append(f"målskillnad {row['goals']}")
             return {
                 "found": True,
                 "rank": row["rank"],
@@ -440,66 +462,62 @@ def discover_available_models():
 def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders):
     home_short = short_team_name(match["home"])
     away_short = short_team_name(match["away"])
+    home_gen = genitive_team(home_short)
+    away_gen = genitive_team(away_short)
 
     h_rank = home_stat_obj.get("rank")
     a_rank = away_stat_obj.get("rank")
-    h_pts = home_stat_obj.get("pts")
-    a_pts = away_stat_obj.get("pts")
 
     if h_rank is not None and a_rank is not None:
-        pts_clause = (
-            f" med {h_pts} respektive {a_pts} poäng inspelade"
-            if (h_pts is not None and a_pts is not None)
-            else ""
-        )
-        p1 = (
-            f"{home_short} kliver in i den här SHL-omgången på plats {h_rank} medan {away_short} "
-            f"huserar på plats {a_rank}{pts_clause}. Det betyder att marginalerna runt de nedre "
-            f"strecken är små och att varje poäng bär med sig direkt effekt i tabellen. För båda "
-            f"lagen handlar det om att få ordning på spelet utan puck redan från nedsläpp och "
-            f"undvika de där enkla misstagen i uppspelsfasen som bjuder motståndaren på gratis lägen."
-        )
+        if h_rank <= 6 and a_rank <= 6:
+            p1 = (
+                f"Det är ett tungt toppmöte i SHL när trean {home_short}"
+                if h_rank == 3 else
+                f"Det är ett tungt toppmöte i SHL när {home_short} på plats {h_rank}"
+            )
+            p1 += (
+                f" tar emot {away_short} på plats {a_rank}. Med båda lagen med i den absoluta "
+                f"toppstriden handlar den här kvällen om att visa styrka mot en direkt konkurrent "
+                f"och inte bjuda på några gratis omställningar i mittzon."
+            )
+        elif h_rank >= 11 and a_rank >= 11:
+            p1 = (
+                f"{home_short} ligger på plats {h_rank} och {away_short} på plats {a_rank}, "
+                f"vilket gör det här till en viktig streckmatch på den nedre halvan av SHL. "
+                f"När marginalerna nere runt kvalstrecket är så här små väger varje poäng tungt."
+            )
+        else:
+            p1 = (
+                f"{home_short} går in i omgången på plats {h_rank} medan {away_short} ligger på "
+                f"plats {a_rank} i SHL. Skillnaden i tabellen sätter en tydlig ram för matchen: "
+                f"det lag som sätter standarden i första bytena får ett rejält grepp om matchbilden."
+            )
     else:
-        p1 = (
-            f"{home_short} tar emot {away_short} i SHL i ett skede av säsongen där poängen börjar "
-            f"sätta tydliga spår i tabellen. Båda lagen behöver få träff i arbetsinsatsen över "
-            f"sextio minuter för att inte tappa mark i kampen runt strecken."
-        )
+        p1 = f"{home_short} tar emot {away_short} i SHL med viktiga poäng på spel."
 
-    if home_leaders or away_leaders:
-        sec_title = "**Nyckelspelare & formkoll**"
-        lead_h = home_leaders[0] if home_leaders else f"{home_short}s toppkedja"
-        lead_a = away_leaders[0] if away_leaders else f"{away_short}s ledande forwards"
-        p2 = (
-            f"Offensivt vilar ett stort ansvar på {lead_h} i {home_short}, medan {away_short} "
-            f"lutar sig mycket mot {lead_a} när matcherna ska avgöras. I den här typen av täta "
-            f"möten blir det dock sällan bara förstalinorna som fäller avgörandet – när stjärnorna "
-            f"får hård punktmarkering krävs det att spelarna i andralinan och de rutinerade "
-            f"pjäserna kliver fram och tar betalt när chanserna dyker upp."
-        )
-    elif quotes:
-        sec_title = "**Snack & läge inför nedsläpp**"
+    if quotes:
+        sec_title = "**Snack & truppläge**"
         clean_q = re.sub(r'^[^:"]{2,35}:\s*"[^"]+"\s*:\s*', "", quotes[0]["summary"]).strip()
+        clean_q = re.sub(r"\s+\.", ".", clean_q)
         p2 = (
-            f"{clean_q} När det händer så pass stora saker runt ett lag brukar reaktionen synas "
-            f"tydligt direkt i första perioden – antingen sluter sig truppen samman och spelar med "
-            f"ny energi, eller så märks osäkerheten så fort motståndaren sätter första pressen."
+            f"{clean_q} Den typen av frånvaro eller förändring brukar märkas direkt i hur "
+            f"tränarstaben matchar kedjorna och vilka spelare som får kliva upp i större roller."
         )
+    elif home_leaders or away_leaders:
+        sec_title = "**Nyckelspelare**"
+        parts = []
+        if home_leaders:
+            parts.append(f"I {home_short} leder {home_leaders[0]} den interna poängligan.")
+        if away_leaders:
+            parts.append(f"Hos {away_short} ligger mycket offensivt ansvar på {away_leaders[0]}.")
+        p2 = " ".join(parts)
     else:
         sec_title = "**Läget inför nedsläpp**"
-        p2 = (
-            f"Det råder lugn på nyhetsfronten inför nedsläpp, vilket lägger allt fokus på hur båda "
-            f"lagen hanterar matchplanen från start. För de ledande spelarna i både {home_short} "
-            f"och {away_short} gäller det att sätta tonen i närkampsspelet direkt och se till att "
-            f"laget inte tappar fart i mittperioden."
-        )
+        p2 = f"Fokus inför nedsläpp ligger på hur {home_short} och {away_short} får ihop spelet över sextio minuter."
 
     p3 = (
-        f"Mellan linjerna avgörs matchen i hur {home_short}s tryck och puckinnehav i anfallszon "
-        f"står sig mot {away_short}s förmåga att stänga centrallinjen och ställa om snabbt. "
-        f"Om hemmalaget får backarna att fylla på och skapa trafik framför kassen blir det tungt "
-        f"att försvara sig, men lyckas gästerna hålla nere utvisningarna och utnyttja sina lägen "
-        f"i powerplay kan de mycket väl vända hem med samtliga poäng."
+        f"Duellen står mellan {home_gen} förmåga att driva upp farten och skapa långa anfall "
+        f"mot {away_gen} disciplin i centrallinjen och special teams när matchen ska avgöras."
     )
 
     return "\n".join([
@@ -522,6 +540,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     )
 
     if not GEMINI_API_KEY:
+        print("Varning: GEMINI_API_KEY saknas i miljön, använder fallback.")
         return fallback
 
     home_short = short_team_name(match["home"])
@@ -543,13 +562,16 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     )
 
     prompt = (
-        "Skriv en välskriven, skarp inför-matchen-text på svenska (cirka 280–320 ord) för en hockeychatt på Discord. "
-        "Skriv med inspiration av en svensk hockeyexpert som Sanny Lindström: rakt, taktiskt och med flyt, "
-        "utan klyschor eller uppblåsta standardsvar. "
-        "Skriv INTE ut antal matcher i parenteser och påstå ALDRIG 0 poäng. "
-        "Börja med en fetstilt rubrik (`**...**`) och använd sedan exakt dessa 3 delrubriker i fetstil: "
-        f"**Läget i tabellen**, {second_heading} och **Matchen i matchen**. "
-        "Upprepa aldrig samma nyhet två gånger. Inga länkar och max 1–2 sparsamma emojis.\n\n"
+        "Skriv en välskriven, skarp inför-matchen-krönika på svenska (cirka 260–310 ord) för en hockeychatt på Discord. "
+        "Skriv med inspiration av en riktig svensk hockeyexpert som Sanny Lindström: taktisk blick för spelet mellan linjerna "
+        "(centrallinjen, ingångar i zon, målvaktsspel, powerplay och truppläge), bra flyt och auktoritet – helt utan klyschor. "
+        "REGLER:\n"
+        "1. Skriv ALDRIG ut antal matcher i parenteser och hitta aldrig på poäng.\n"
+        "2. Anpassa tonen efter tabellplaceringarna (toppmöte om båda är topp 6, streckmatch om båda är plats 11–14).\n"
+        "3. Använd korrekt svensk genitiv (t.ex. 'Skellefteå AIK:s', inte 'Skellefteå AIKs').\n"
+        "4. Börja med en fetstilt rubrik (`**...**`) följt av exakt dessa 3 delrubriker i fetstil: "
+        f"**Läget i tabellen**, {second_heading} och **Matchen i matchen**.\n"
+        "5. Inga länkar och max 1–2 sparsamma emojis.\n\n"
         f"Match: {home_short} mot {away_short} ({match['start_time']})\n"
         f"Tabell {home_short}: {home_stat_obj['summary'] or 'okänd'}\n"
         f"Tabell {away_short}: {away_stat_obj['summary'] or 'okänd'}\n"
