@@ -30,6 +30,14 @@ PRIORITY_TEAMS = [
     "Skellefteå", "Djurgården", "Frölunda", "Färjestad", "Luleå", "Brynäs", "AIK"
 ]
 
+ALL_CLUBS = [
+    "Skellefteå", "Luleå", "Frölunda", "Färjestad", "Brynäs", "Björklöven",
+    "HV71", "Linköping", "Malmö", "Rögle", "Timrå", "Växjö", "Örebro", "Djurgården",
+    "Leksand", "MoDo", "AIK", "Södertälje", "Karlskoga", "Mora",
+    "Västerås", "Nybro", "Kalmar", "Almtuna", "Östersund", "Oskarshamn",
+    "Vimmerby", "Visby/Roma",
+]
+
 
 def today_str():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -69,7 +77,9 @@ def parse_teams_from_line(line):
             home = clean_text(parts[0])
             away = clean_text(parts[1])
             if 2 <= len(home) <= 35 and 2 <= len(away) <= 35:
-                return home, away
+                combined = f"{home} {away}".lower()
+                if any(club.lower() in combined for club in ALL_CLUBS):
+                    return home, away
     return None, None
 
 
@@ -118,6 +128,7 @@ def parse_json_matches(data, source_url, default_league):
 
 def parse_html_matches(html_text, source_url, default_league):
     items = []
+    seen_keys = set()
     soup = BeautifulSoup(html_text, "html.parser")
 
     for tr in soup.select("table tr"):
@@ -132,37 +143,43 @@ def parse_html_matches(html_text, source_url, default_league):
                 home, away = h, a
                 break
         if not home or not away:
+            home, away = parse_teams_from_line(joined)
+        if not home or not away:
             continue
         time_match = re.search(r"\b\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2})?\b|\b\d{1,2}:\d{2}\b", joined)
         start_time = time_match.group(0) if time_match else ""
         key = hashlib.md5(f"{source_url}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
-        items.append({
-            "key": key,
-            "league": default_league,
-            "home": home,
-            "away": away,
-            "start_time": start_time,
-            "url": source_url,
-        })
+        if key not in seen_keys:
+            seen_keys.add(key)
+            items.append({
+                "key": key,
+                "league": default_league,
+                "home": home,
+                "away": away,
+                "start_time": start_time,
+                "url": source_url,
+            })
 
     if not items:
-        for el in soup.select("li, p, div"):
+        for el in soup.select("li, p, div, a"):
             txt = clean_text(el.get_text(" ", strip=True))
-            if len(txt) > 90:
+            if len(txt) < 6 or len(txt) > 95:
                 continue
             h, a = parse_teams_from_line(txt)
             if h and a:
                 time_match = re.search(r"\b\d{1,2}:\d{2}\b", txt)
                 start_time = time_match.group(0) if time_match else ""
                 key = hashlib.md5(f"{source_url}|{h}|{a}|{start_time}".lower().encode("utf-8")).hexdigest()
-                items.append({
-                    "key": key,
-                    "league": default_league,
-                    "home": h,
-                    "away": a,
-                    "start_time": start_time,
-                    "url": source_url,
-                })
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    items.append({
+                        "key": key,
+                        "league": default_league,
+                        "home": h,
+                        "away": a,
+                        "start_time": start_time,
+                        "url": source_url,
+                    })
 
     return items
 
@@ -180,12 +197,14 @@ def fetch_matches():
             r.raise_for_status()
             content_type = r.headers.get("Content-Type", "").lower()
             if "application/json" in content_type:
-                matches.extend(parse_json_matches(r.json(), url, league))
+                found = parse_json_matches(r.json(), url, league)
             else:
                 try:
-                    matches.extend(parse_json_matches(r.json(), url, league))
+                    found = parse_json_matches(r.json(), url, league)
                 except ValueError:
-                    matches.extend(parse_html_matches(r.text, url, league))
+                    found = parse_html_matches(r.text, url, league)
+            print(f"Hämtade {len(found)} matchrader från {url}")
+            matches.extend(found)
         except Exception as exc:
             print(f"Kunde inte hämta schema från {url}: {exc}")
 
