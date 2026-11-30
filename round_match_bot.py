@@ -249,7 +249,6 @@ def fetch_team_standings():
                 after = row_cells[2:]
                 goals_val = next((c.replace(" ", "") for c in after if re.match(r"^\d+\s*:\s*\d+$", c)), "")
 
-                # Endast rimliga positiva poäng (undvik 0 som felaktig standard)
                 pos_ints = [int(c) for c in after if re.match(r"^\d+$", c)]
                 pts_val = pos_ints[-1] if pos_ints and pos_ints[-1] > 0 else None
 
@@ -444,35 +443,63 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
 
     h_rank = home_stat_obj.get("rank")
     a_rank = away_stat_obj.get("rank")
+    h_pts = home_stat_obj.get("pts")
+    a_pts = away_stat_obj.get("pts")
 
     if h_rank is not None and a_rank is not None:
+        pts_clause = (
+            f" med {h_pts} respektive {a_pts} poäng inspelade"
+            if (h_pts is not None and a_pts is not None)
+            else ""
+        )
         p1 = (
-            f"{home_short} ligger på plats {h_rank} och {away_short} på plats {a_rank} i SHL. "
-            f"Det är inget läge där något av lagen har råd att slarva bort poäng på slarviga "
-            f"uppspel eller tveksamma beslut i egen zon."
+            f"{home_short} kliver in i den här SHL-omgången på plats {h_rank} medan {away_short} "
+            f"huserar på plats {a_rank}{pts_clause}. Det betyder att marginalerna runt de nedre "
+            f"strecken är små och att varje poäng bär med sig direkt effekt i tabellen. För båda "
+            f"lagen handlar det om att få ordning på spelet utan puck redan från nedsläpp och "
+            f"undvika de där enkla misstagen i uppspelsfasen som bjuder motståndaren på gratis lägen."
         )
     else:
-        p1 = f"{home_short} tar emot {away_short} i SHL med viktiga poäng på spel."
+        p1 = (
+            f"{home_short} tar emot {away_short} i SHL i ett skede av säsongen där poängen börjar "
+            f"sätta tydliga spår i tabellen. Båda lagen behöver få träff i arbetsinsatsen över "
+            f"sextio minuter för att inte tappa mark i kampen runt strecken."
+        )
 
     if home_leaders or away_leaders:
-        sec_title = "**Nyckelspelare**"
-        parts = []
-        if home_leaders:
-            parts.append(f"{home_short}: {home_leaders[0]}.")
-        if away_leaders:
-            parts.append(f"{away_short}: {away_leaders[0]}.")
-        p2 = " ".join(parts)
+        sec_title = "**Nyckelspelare & formkoll**"
+        lead_h = home_leaders[0] if home_leaders else f"{home_short}s toppkedja"
+        lead_a = away_leaders[0] if away_leaders else f"{away_short}s ledande forwards"
+        p2 = (
+            f"Offensivt vilar ett stort ansvar på {lead_h} i {home_short}, medan {away_short} "
+            f"lutar sig mycket mot {lead_a} när matcherna ska avgöras. I den här typen av täta "
+            f"möten blir det dock sällan bara förstalinorna som fäller avgörandet – när stjärnorna "
+            f"får hård punktmarkering krävs det att spelarna i andralinan och de rutinerade "
+            f"pjäserna kliver fram och tar betalt när chanserna dyker upp."
+        )
     elif quotes:
-        sec_title = "**Snack & läge**"
+        sec_title = "**Snack & läge inför nedsläpp**"
         clean_q = re.sub(r'^[^:"]{2,35}:\s*"[^"]+"\s*:\s*', "", quotes[0]["summary"]).strip()
-        p2 = clean_q or quotes[0]["title"]
+        p2 = (
+            f"{clean_q} När det händer så pass stora saker runt ett lag brukar reaktionen synas "
+            f"tydligt direkt i första perioden – antingen sluter sig truppen samman och spelar med "
+            f"ny energi, eller så märks osäkerheten så fort motståndaren sätter första pressen."
+        )
     else:
         sec_title = "**Läget inför nedsläpp**"
-        p2 = f"Inget nytt skade- eller tränarbesked i flödet – fokus ligger på att få igång spelet från start."
+        p2 = (
+            f"Det råder lugn på nyhetsfronten inför nedsläpp, vilket lägger allt fokus på hur båda "
+            f"lagen hanterar matchplanen från start. För de ledande spelarna i både {home_short} "
+            f"och {away_short} gäller det att sätta tonen i närkampsspelet direkt och se till att "
+            f"laget inte tappar fart i mittperioden."
+        )
 
     p3 = (
-        f"Hur {home_short}s tryck i anfallszon möter {away_short}s omställningsspel, "
-        f"samt hur lagen hanterar utvisningar när det drar ihop sig."
+        f"Mellan linjerna avgörs matchen i hur {home_short}s tryck och puckinnehav i anfallszon "
+        f"står sig mot {away_short}s förmåga att stänga centrallinjen och ställa om snabbt. "
+        f"Om hemmalaget får backarna att fylla på och skapa trafik framför kassen blir det tungt "
+        f"att försvara sig, men lyckas gästerna hålla nere utvisningarna och utnyttja sina lägen "
+        f"i powerplay kan de mycket väl vända hem med samtliga poäng."
     )
 
     return "\n".join([
@@ -510,9 +537,9 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     leaders_away_str = ", ".join(away_leaders) if away_leaders else "Inga hämtade"
 
     second_heading = (
-        "**Nyckelspelare**"
+        "**Nyckelspelare & formkoll**"
         if (home_leaders or away_leaders)
-        else "**Snack & läge**"
+        else "**Snack & läge inför nedsläpp**"
     )
 
     prompt = (
