@@ -336,27 +336,34 @@ def score_interesting_match(match, articles):
     return buzz_score + both_active + profile_hits
 
 
+def clean_article_snippet(summary, title):
+    text = clean_text(summary or title)
+    # Ta bort klickrubriks-prefix som 'Glädjebeskedet: "Jag siktar på spel": '
+    text = re.sub(r'^[^:"]{2,35}:\s*"[^"]+"\s*:\s*', "", text)
+    text = re.sub(r"^[^:]{2,30}:\s*", "", text)
+    return text.strip()
+
+
 def build_fallback_text(match, quotes, home_stat, away_stat):
     lines = [
         f"**Omgångens match: {match['home']} – {match['away']} ({match['start_time']})** 🏒",
         "",
         "**Läget i tabellen**",
         (
-            f"Det är viktiga poäng på spel när {match['home']} ({home_stat}) kliver ut på hemmais mot "
-            f"{match['away']} ({away_stat}). Med så jämna marginaler runt strecken kan en enda fullträff "
-            f"vända hela känslan i omklädningsrummet inför helgen."
+            f"Det är ingen brist på nerv när {match['home']} ({home_stat}) och {match['away']} "
+            f"({away_stat}) drabbar samman i SHL. Båda lagen jagar viktiga kliv i tabellen, och i den "
+            f"här typen av matcher känns varje vunnen närkamp och varje poäng extra tungt."
         ),
     ]
 
     if quotes:
-        first = quotes[0]
-        body = first["summary"] or first["title"]
+        snippet = clean_article_snippet(quotes[0]["summary"], quotes[0]["title"])
         lines.extend([
             "",
-            "**Snacket & kuriosa**",
+            "**Snack & kuriosa**",
             (
-                f"Inför nedsläpp kretsar mycket av uppsnacket kring det här: {body} "
-                f"Den typen av besked brukar ge extra energi både på isen och på läktaren från första nedsläpp."
+                f"{snippet} Det är klart att sådana besked sätter färg på snacket inför nedsläpp – "
+                f"särskilt när tempot skruvas upp direkt från första tekning."
             ),
         ])
 
@@ -364,9 +371,10 @@ def build_fallback_text(match, quotes, home_stat, away_stat):
         "",
         "**Matchen i matchen**",
         (
-            f"Får {match['home']} igång sitt raka anfallsspel tidigt, eller lyckas {match['away']} stänga ner "
-            f"mittzonen och straffa hemmalaget i spelvändningarna? När det drar ihop sig i tredje perioden "
-            f"lär disciplinen och utdelningen i powerplay bli tungan på vågen."
+            f"Här handlar det mycket om {match['home']}s förmåga att sätta press och skapa tryck tidigt "
+            f"mot ett {match['away']} som gärna vill styra tempot på sina egna villkor. Håller lagen "
+            f"ihop defensiven utan onödiga utvisningar kan det avgöras på små detaljer i special teams "
+            f"under slutakten."
         ),
     ])
     return "\n".join(lines)
@@ -386,14 +394,16 @@ def generate_match_reflection(match, quotes, home_stat, away_stat):
     )
 
     prompt = (
-        "Skriv en levande, snackig och välskriven inför-matchen-analys på svenska för en hockeychatt på Discord. "
-        "Tänk dig en kunnig hockeypolare i chatten som skriver med bra flyt, engagemang och glimt i ögat – absolut inte styltigt eller klyschigt. "
+        "Skriv en levande, avslappnad och välskriven inför-matchen-text på svenska för en hockeychatt på Discord. "
+        "Skriv som en hockeykunnig kompis i chatten med naturligt flyt, värme och glimt i ögat – absolut inte styltigt, "
+        "krystat eller som en uppradning av klyschor. "
         "Börja med en kort fetstilt rubrik (`**...**`) med lagnamn och matchtid, och använd sedan 3 korta delrubriker i fetstil: "
-        "**Läget i tabellen**, **Snacket & kuriosa** och **Matchen i matchen**. "
-        "Skriv 2–4 välformulerade meningar med naturliga övergångar under varje delrubrik (totalt ca 140–210 ord). "
-        "Väv in lagens tabelläge/statistik och gör om citat eller nyheter från underlaget till eget, naturligt flyt istället för att klistra in rubriker rakt av. "
-        "Under **Matchen i matchen**, lyft en konkret taktisk eller individuell duell utifrån lagens läge och nyhetsunderlaget. "
-        "Använd 1–2 sparsamma, passande emojis och lägg INTE in några länkar. "
+        "**Läget i tabellen**, **Snack & kuriosa** och **Matchen i matchen**. "
+        "Under varje delrubrik skriver du 3–4 flytande meningar med naturliga övergångar (totalt cirka 170–230 ord). "
+        "Använd inte stela fraser som 'Inför nedsläpp kretsar mycket av uppsnacket kring det här' eller 'Den typen av besked brukar ge...'. "
+        "Baka istället in nyheterna och siffrorna sömlöst i berättelsen, lyft fram en konkret kamp under **Matchen i matchen** "
+        "(till exempel fart/omställningar, målvakts-/boxplay-duell eller presspel) och lägg in en liten skämtsam vinkel där det passar. "
+        "Använd 1–2 sparsamma emojis och inga länkar. "
         "Håll dig strikt till fakta och citat som faktiskt finns i underlaget nedan – hitta inte på resultat, citat eller skador.\n\n"
         f"Liga: {match['league']}\n"
         f"Match: {match['home']} mot {match['away']}\n"
