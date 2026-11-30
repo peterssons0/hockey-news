@@ -41,7 +41,8 @@ SKIP_TRANSFER_COACH_WORDS = [
 SKIP_NOISE_WORDS = [
     "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl",
     "sänkte", "besegrade", "vann mot", "förlorade", "inför matchen",
-    "podden", "studio", "betyg",
+    "podden", "studio", "betyg", "intervju", "porträtt", "krönika",
+    "säger i stor intervju", "berättar om hur",
 ]
 
 
@@ -93,22 +94,23 @@ def score_article(title, summary):
     for team in PRIORITY_TEAMS:
         if team.lower() in combined:
             score += 2
-    if any(w in combined for w in ["krönika", "intervju", "profil", "besked", "tvingas", "chock", "framtid", "slutspel", "skada"]):
+    if any(w in combined for w in ["besked", "tvingas", "chock", "avstängd", "skada", "kris", "slutspel", "toppmöte", "beslut"]):
         score += 2
     return score
 
 
 def rewrite_with_gemini(source, title, summary, link):
     cleaned = clean_text(summary)
-    fallback = f"{cleaned}\nVad säger ni i chatten?\n{link}"
+    fallback = f"{cleaned}\n{link}"
     if not GEMINI_API_KEY:
         print("Varning: GEMINI_API_KEY saknas, använder fallback.")
         return fallback
 
     prompt = (
-        "Skriv ett kort, rapp och lättsamt inlägg på svenska för en hockeychatt på Discord om SHL och HockeyAllsvenskan. "
-        "Skriv utan rubrik och utan länktext i max 3 korta rader med naturlig snacketon och glimt i ögat, utan klyschor eller många emojis. "
-        "Avsluta med en kort fråga till chatten. Hitta inte på fakta som inte står i underlaget.\n\n"
+        "Du skriver snabba, kaxiga och lättlästa snackisinlägg på svenska för en hockeychatt på Discord om SHL och HockeyAllsvenskan. "
+        "Skriv utan rubrik och utan länk i max 2–3 korta meningar med naturlig snacketon och glimt i ögat. "
+        "Undvik klyschor, utropstecken i överflöd och upprepande avslutningsfraser. "
+        "Hitta inte på fakta som inte står i underlaget.\n\n"
         f"Källa: {source}\n"
         f"Rubrik: {title}\n"
         f"Underlag: {cleaned}"
@@ -122,7 +124,9 @@ def rewrite_with_gemini(source, title, summary, link):
 
     try:
         r = requests.post(url, json=payload, timeout=20)
-        r.raise_for_status()
+        if not r.ok:
+            print(f"Gemini HTTP {r.status_code}: {r.text[:300]}")
+            return fallback
         data = r.json()
         text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
         text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
