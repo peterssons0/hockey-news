@@ -16,6 +16,11 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 SCHEDULE_PAGES_ENV = os.environ.get("MATCH_SCHEDULE_PAGES", "").strip()
 SEEN_MATCHES_FILE = "seen_round_matches.json"
 
+DEFAULT_SCHEDULE_PAGES = [
+    {"league": "SHL", "url": "https://www.hockeytabeller.se/shl/schema"},
+    {"league": "HockeyAllsvenskan", "url": "https://www.hockeytabeller.se/hockeyallsvenskan/schema"},
+]
+
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
     {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/"},
@@ -58,7 +63,7 @@ def save_seen_matches(state):
 
 
 def parse_teams_from_line(line):
-    for sep in [" - ", " – ", " vs "]:
+    for sep in [" - ", " – ", " vs ", " · "]:
         if sep in line:
             parts = line.split(sep, 1)
             home = clean_text(parts[0])
@@ -70,11 +75,18 @@ def parse_teams_from_line(line):
 
 def get_schedule_sources():
     if SCHEDULE_PAGES_ENV:
-        return [u.strip() for u in SCHEDULE_PAGES_ENV.split(",") if u.strip()]
-    return []
+        custom = []
+        for u in SCHEDULE_PAGES_ENV.split(","):
+            url = u.strip()
+            if not url:
+                continue
+            league = "SHL" if "/shl/" in url.lower() else ("HockeyAllsvenskan" if "allsvenskan" in url.lower() else "Hockey")
+            custom.append({"league": league, "url": url})
+        return custom
+    return DEFAULT_SCHEDULE_PAGES
 
 
-def parse_json_matches(data, source_url):
+def parse_json_matches(data, source_url, default_league):
     items = []
     if isinstance(data, list):
         raw_list = data
@@ -91,7 +103,7 @@ def parse_json_matches(data, source_url):
         if not home or not away:
             continue
         start_time = clean_text(str(raw.get("start_time") or raw.get("date") or raw.get("commence_time") or ""))
-        league = clean_text(str(raw.get("league") or "Hockey"))
+        league = clean_text(str(raw.get("league") or default_league))
         key = hashlib.md5(f"{league}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
         items.append({
             "key": key,
@@ -104,9 +116,10 @@ def parse_json_matches(data, source_url):
     return items
 
 
-def parse_html_matches(html_text, source_url):
+def parse_html_matches(html_text, source_url, default_league):
     items = []
     soup = BeautifulSoup(html_text, "html.parser")
+
     for tr in soup.select("table tr"):
         cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
         if len(cells) < 2:
@@ -125,36 +138,54 @@ def parse_html_matches(html_text, source_url):
         key = hashlib.md5(f"{source_url}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
         items.append({
             "key": key,
-            "league": "Hockey",
+            "league": default_league,
             "home": home,
             "away": away,
             "start_time": start_time,
             "url": source_url,
         })
+
+    if not items:
+        for el in soup.select("li, p, div"):
+            txt = clean_text(el.get_text(" ", strip=True))
+            if len(txt) > 90:
+                continue
+            h, a = parse_teams_from_line(txt)
+            if h and a:
+                time_match = re.search(r"\b\d{1,2}:\d{2}\b", txt)
+                start_time = time_match.group(0) if time_match else ""
+                key = hashlib.md5(f"{source_url}|{h}|{a}|{start_time}".lower().encode("utf-8")).hexdigest()
+                items.append({
+                    "key": key,
+                    "league": default_league,
+                    "home": h,
+                    "away": a,
+                    "start_time": start_time,
+                    "url": source_url,
+                })
+
     return items
 
 
 def fetch_matches():
     sources = get_schedule_sources()
-    if not sources:
-        print("Inga schemakällor konfigurerade (MATCH_SCHEDULE_PAGES är tom).")
-        return []
-
     matches = []
     headers = {"User-Agent": "Mozilla/5.0"}
 
-    for url in sources:
+    for src in sources:
+        url = src["url"]
+        league = src["league"]
         try:
             r = requests.get(url, headers=headers, timeout=20)
             r.raise_for_status()
             content_type = r.headers.get("Content-Type", "").lower()
             if "application/json" in content_type:
-                matches.extend(parse_json_matches(r.json(), url))
+                matches.extend(parse_json_matches(r.json(), url, league))
             else:
                 try:
-                    matches.extend(parse_json_matches(r.json(), url))
+                    matches.extend(parse_json_matches(r.json(), url, league))
                 except ValueError:
-                    matches.extend(parse_html_matches(r.text, url))
+                    matches.extend(parse_html_matches(r.text, url, league))
         except Exception as exc:
             print(f"Kunde inte hämta schema från {url}: {exc}")
 
