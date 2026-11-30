@@ -13,12 +13,8 @@ MATCH_WEBHOOK_URL = (
     or os.environ.get("DISCORD_NEWS_WEBHOOK_URL")
 )
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+SCHEDULE_PAGES_ENV = os.environ.get("MATCH_SCHEDULE_PAGES", "").strip()
 SEEN_MATCHES_FILE = "seen_round_matches.json"
-
-SCHEDULE_PAGES = [
-    {"league": "SHL", "url": "https://www.hockeytabeller.se/shl/schema"},
-    {"league": "HockeyAllsvenskan", "url": "https://www.hockeytabeller.se/allsvenskan/schema"},
-]
 
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
@@ -72,45 +68,95 @@ def parse_teams_from_line(line):
     return None, None
 
 
+def get_schedule_sources():
+    if SCHEDULE_PAGES_ENV:
+        return [u.strip() for u in SCHEDULE_PAGES_ENV.split(",") if u.strip()]
+    return []
+
+
+def parse_json_matches(data, source_url):
+    items = []
+    if isinstance(data, list):
+        raw_list = data
+    elif isinstance(data, dict):
+        raw_list = data.get("matches") or data.get("games") or data.get("events") or []
+    else:
+        return items
+
+    for raw in raw_list:
+        if not isinstance(raw, dict):
+            continue
+        home = clean_text(str(raw.get("home") or raw.get("home_team") or ""))
+        away = clean_text(str(raw.get("away") or raw.get("away_team") or ""))
+        if not home or not away:
+            continue
+        start_time = clean_text(str(raw.get("start_time") or raw.get("date") or raw.get("commence_time") or ""))
+        league = clean_text(str(raw.get("league") or "Hockey"))
+        key = hashlib.md5(f"{league}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
+        items.append({
+            "key": key,
+            "league": league,
+            "home": home,
+            "away": away,
+            "start_time": start_time,
+            "url": clean_text(str(raw.get("url") or source_url)),
+        })
+    return items
+
+
+def parse_html_matches(html_text, source_url):
+    items = []
+    soup = BeautifulSoup(html_text, "html.parser")
+    for tr in soup.select("table tr"):
+        cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
+        if len(cells) < 2:
+            continue
+        joined = " ".join(cells)
+        home, away = None, None
+        for cell in cells:
+            h, a = parse_teams_from_line(cell)
+            if h and a:
+                home, away = h, a
+                break
+        if not home or not away:
+            continue
+        time_match = re.search(r"\b\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2})?\b|\b\d{1,2}:\d{2}\b", joined)
+        start_time = time_match.group(0) if time_match else ""
+        key = hashlib.md5(f"{source_url}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
+        items.append({
+            "key": key,
+            "league": "Hockey",
+            "home": home,
+            "away": away,
+            "start_time": start_time,
+            "url": source_url,
+        })
+    return items
+
+
 def fetch_matches():
+    sources = get_schedule_sources()
+    if not sources:
+        print("Inga schemakällor konfigurerade (MATCH_SCHEDULE_PAGES är tom).")
+        return []
+
     matches = []
     headers = {"User-Agent": "Mozilla/5.0"}
 
-    for page in SCHEDULE_PAGES:
+    for url in sources:
         try:
-            r = requests.get(page["url"], headers=headers, timeout=20)
+            r = requests.get(url, headers=headers, timeout=20)
             r.raise_for_status()
-            soup = BeautifulSoup(r.text, "html.parser")
-
-            for tr in soup.select("table tr"):
-                cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
-                if len(cells) < 2:
-                    continue
-                joined = " ".join(cells)
-                home, away = None, None
-                for cell in cells:
-                    h, a = parse_teams_from_line(cell)
-                    if h and a:
-                        home, away = h, a
-                        break
-                if not home or not away:
-                    continue
-
-                time_match = re.search(r"\b\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2})?\b|\b\d{1,2}:\d{2}\b", joined)
-                start_time = time_match.group(0) if time_match else ""
-                key = hashlib.md5(f"{page['league']}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
-
-                matches.append({
-                    "key": key,
-                    "league": page["league"],
-                    "home": home,
-                    "away": away,
-                    "start_time": start_time,
-                    "round": "",
-                    "url": page["url"],
-                })
+            content_type = r.headers.get("Content-Type", "").lower()
+            if "application/json" in content_type:
+                matches.extend(parse_json_matches(r.json(), url))
+            else:
+                try:
+                    matches.extend(parse_json_matches(r.json(), url))
+                except ValueError:
+                    matches.extend(parse_html_matches(r.text, url))
         except Exception as exc:
-            print(f"Kunde inte hämta schema från {page['url']}: {exc}")
+            print(f"Kunde inte hämta schema från {url}: {exc}")
 
     return matches
 
