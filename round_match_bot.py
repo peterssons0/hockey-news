@@ -18,6 +18,7 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 SEEN_MATCHES_FILE = "seen_round_matches.json"
 
 SHL_SCHEDULE_URL = "https://stats.swehockey.se/ScheduleAndResults/Schedule/20961"
+SHL_STANDINGS_URL = "https://stats.swehockey.se/ScheduleAndResults/Standings/20961"
 LEAGUE_NAME = "SHL"
 STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 
@@ -85,6 +86,27 @@ def split_game_teams(game_str):
             ):
                 return home, away
     return None, None
+
+
+def team_search_terms(team_name):
+    cleaned = re.sub(
+        r"\b(hc|if|ik|sk|hk|hf|bk|vikings|lakers|hockey)\b",
+        "",
+        team_name.lower(),
+    ).strip()
+    if not cleaned:
+        return [team_name.lower()]
+    terms = {cleaned}
+    parts = [p for p in re.split(r"[\s/]+", cleaned) if len(p) >= 4 or p == "aik"]
+    terms.update(parts)
+    return list(terms)
+
+
+def text_mentions_team(text, team_name):
+    for term in team_search_terms(team_name):
+        if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text.lower()):
+            return True
+    return False
 
 
 def fetch_shl_matches():
@@ -169,6 +191,62 @@ def fetch_shl_matches():
     return matches
 
 
+def fetch_team_standings():
+    stats_by_row = []
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    try:
+        r = requests.get(SHL_STANDINGS_URL, headers=headers, timeout=20)
+        r.raise_for_status()
+        soup = BeautifulSoup(r.text, "html.parser")
+
+        for tr in soup.select("table tr"):
+            cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
+            if len(cells) < 7:
+                continue
+            rank_val = cells[0] if re.match(r"^\d+$", cells[0]) else ""
+            team_val = ""
+            for c in cells[1:4]:
+                if re.search(r"[A-Za-zÅÄÖåäö]{2,}", c) and not re.match(r"^\d+:\d+$", c):
+                    team_val = c
+                    break
+            if not team_val:
+                continue
+
+            gf_ga = next((c for c in cells if re.match(r"^\d+\s*:\s*\d+$", c)), "")
+            nums = [c for c in cells if re.match(r"^-?\d+$", c)]
+            gp = nums[1] if len(nums) > 1 else ""
+            pts = nums[-1] if nums else ""
+
+            stats_by_row.append({
+                "team": team_val,
+                "rank": rank_val,
+                "gp": gp,
+                "gf_ga": gf_ga,
+                "pts": pts,
+            })
+    except Exception as exc:
+        print(f"Kunde inte hämta SHL-tabell: {exc}")
+
+    return stats_by_row
+
+
+def find_team_stat(team_name, standings_rows):
+    for row in standings_rows:
+        if text_mentions_team(row["team"], team_name) or text_mentions_team(team_name, row["team"]):
+            parts = []
+            if row["rank"]:
+                parts.append(f"plats {row['rank']}")
+            if row["pts"]:
+                parts.append(f"{row['pts']} p")
+            if row["gp"]:
+                parts.append(f"{row['gp']} matcher")
+            if row["gf_ga"]:
+                parts.append(f"mål {row['gf_ga'].replace(' ', '')}")
+            return ", ".join(parts) if parts else "ingen tabellrad hittad"
+    return "ingen tabellrad hittad"
+
+
 def load_recent_articles():
     articles = []
     for feed_info in RSS_FEEDS:
@@ -189,32 +267,11 @@ def load_recent_articles():
     return articles
 
 
-def team_search_terms(team_name):
-    cleaned = re.sub(
-        r"\b(hc|if|ik|sk|hk|hf|bk|vikings|lakers|hockey)\b",
-        "",
-        team_name.lower(),
-    ).strip()
-    if not cleaned:
-        return [team_name.lower()]
-    terms = {cleaned}
-    parts = [p for p in re.split(r"[\s/]+", cleaned) if len(p) >= 4 or p == "aik"]
-    terms.update(parts)
-    return list(terms)
-
-
-def article_mentions_team(article_text, team_name):
-    for term in team_search_terms(team_name):
-        if re.search(rf"(?<!\w){re.escape(term)}(?!\w)", article_text):
-            return True
-    return False
-
-
 def find_matching_quotes(home, away, articles):
     quotes = []
     for art in articles:
         text = art["combined_l"]
-        if article_mentions_team(text, home) or article_mentions_team(text, away):
+        if text_mentions_team(text, home) or text_mentions_team(text, away):
             quotes.append(f"- ({art['source']}) {art['title']}: {art['summary']}")
             if len(quotes) >= 5:
                 break
@@ -222,8 +279,8 @@ def find_matching_quotes(home, away, articles):
 
 
 def score_interesting_match(match, articles):
-    home_hits = sum(1 for a in articles if article_mentions_team(a["combined_l"], match["home"]))
-    away_hits = sum(1 for a in articles if article_mentions_team(a["combined_l"], match["away"]))
+    home_hits = sum(1 for a in articles if text_mentions_team(a["combined_l"], match["home"]))
+    away_hits = sum(1 for a in articles if text_mentions_team(a["combined_l"], match["away"]))
     buzz_score = min(home_hits, 4) + min(away_hits, 4)
     both_active = 3 if (home_hits > 0 and away_hits > 0) else 0
 
@@ -233,30 +290,30 @@ def score_interesting_match(match, articles):
     return buzz_score + both_active + profile_hits
 
 
-def build_fallback_text(match, quotes):
+def build_fallback_text(match, quotes, home_stat, away_stat):
     lines = [
-        f"### Omgångens match: {match['home']} – {match['away']} ({match['start_time']}) 🏒",
+        f"**Omgångens match: {match['home']} – {match['away']} ({match['start_time']})** 🏒",
         "",
-        "**Läget inför nedsläpp**",
-        f"{match['home']} tar emot {match['away']} i SHL, och det här är en fajt som sticker ut direkt i spelschemat.",
+        "**Läget & siffrorna**",
+        f"{match['home']} ({home_stat}) tar emot {match['away']} ({away_stat}) i SHL.",
     ]
     if quotes:
         clean_quote = re.sub(r"^-\s*\([^)]+\)\s*", "", quotes[0]).strip()
         lines.extend([
             "",
-            "**Snacket i kulisserna**",
+            "**Snacket & kuriosa**",
             f"{clean_quote}",
         ])
     lines.extend([
         "",
-        "**Vad avgör på isen?**",
-        "Disciplinen i egen zon, tempot genom mittzon och vilket lag som får träff i powerplay när matchen står och väger.",
+        "**Matchen i matchen**",
+        f"Hemmalagets starttempo och förmåga att hålla tätt bakåt mot {match['away']}s omställningar – plus kampen i special teams när nerverna smyger sig på.",
     ])
     return "\n".join(lines)
 
 
-def generate_match_reflection(match, quotes):
-    fallback = build_fallback_text(match, quotes)
+def generate_match_reflection(match, quotes, home_stat, away_stat):
+    fallback = build_fallback_text(match, quotes, home_stat, away_stat)
 
     if not GEMINI_API_KEY:
         print("Varning: GEMINI_API_KEY saknas, använder fallback.")
@@ -269,16 +326,18 @@ def generate_match_reflection(match, quotes):
     )
 
     prompt = (
-        "Skriv en fyllig, vass och underhållande inför-matchen-analys på svenska för en hockeychatt på Discord. "
-        "Använd Markdown med en huvudrubrik (`### ...`) överst med lagnamn och matchtid, samt 2–3 korta, tydliga delrubriker i fetstil "
-        "(till exempel **Läget & snacket inför**, **Nycklarna på isen**, **Håll extra koll på / Kuriosa**). "
-        "Skriv med skön hockeyjargong, glimt i ögat och konkreta detaljer – undvik platta klyschor. "
-        "Använd 2–3 sparsamma, passande emojis (inte överdrivet) och lägg INTE in några webbadresser/länkar. "
-        "Väv in rolig info, citat, skadelägen eller snackisar som faktiskt finns i underlaget nedan. "
-        "Använd EXAKT liga SHL och EXAKT lagen i matchen nedan, och hitta aldrig på fakta, resultat eller citat som inte har stöd i underlaget.\n\n"
+        "Skriv en rapp, underhållande och konkret inför-matchen-analys på svenska för en hockeychatt på Discord. "
+        "Börja med en kort fetstilt rubrik (`**...**`) med lagnamn och matchtid, och använd sedan 3 korta delrubriker i fetstil: "
+        "**Läget & siffrorna**, **Matchen i matchen** och **Snack & kuriosa**. "
+        "Skriv med skön hockeyjargong, lite skoj/glimt i ögat och konkreta siffror från lagstatistiken nedan. "
+        "Lyft tydligt 'matchen i matchen' (t.ex. offensiv vs defensiv, målvakts-/special teams-duell eller nyckelspelare i fokus). "
+        "Använd 1–2 sparsamma, passande emojis (inte överdrivet) och lägg INTE in några länkar. "
+        "Håll dig strikt till fakta och citat som faktiskt finns i underlaget nedan – hitta inte på resultat, citat eller skador.\n\n"
         f"Liga: {match['league']}\n"
         f"Match: {match['home']} mot {match['away']}\n"
-        f"Tid: {match['start_time']}\n\n"
+        f"Tid: {match['start_time']}\n"
+        f"Statistik {match['home']}: {home_stat}\n"
+        f"Statistik {match['away']}: {away_stat}\n\n"
         f"Aktuellt nyhets- och intervjuunderlag:\n{quotes_block}"
     )
 
@@ -287,13 +346,13 @@ def generate_match_reflection(match, quotes):
         f"gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
     )
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
-    retry_delays = [2, 5]
+    retry_delays = [1.5, 3]
 
     for attempt, delay in enumerate([0] + retry_delays):
         if delay:
             time.sleep(delay)
         try:
-            r = requests.post(url, json=payload, timeout=25)
+            r = requests.post(url, json=payload, timeout=12)
             if r.status_code in (429, 503):
                 print(f"Gemini HTTP {r.status_code} (försök {attempt + 1})")
                 continue
@@ -336,6 +395,7 @@ def run():
 
     round_candidates = [m for m in unseen if m["match_date"] == nearest_date]
     articles = load_recent_articles()
+    standings_rows = fetch_team_standings()
 
     ranked = sorted(
         round_candidates,
@@ -343,8 +403,11 @@ def run():
     )
     best_match = ranked[0]
 
+    home_stat = find_team_stat(best_match["home"], standings_rows)
+    away_stat = find_team_stat(best_match["away"], standings_rows)
     quotes = find_matching_quotes(best_match["home"], best_match["away"], articles)
-    msg = generate_match_reflection(best_match, quotes)
+
+    msg = generate_match_reflection(best_match, quotes, home_stat, away_stat)
     post_to_channel(msg)
 
     state["matches"].append(best_match["key"])
