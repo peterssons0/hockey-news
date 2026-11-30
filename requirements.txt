@@ -1,3 +1,5 @@
-feedparser
 requests
+feedparser
 beautifulsoup4
+swehockey-scraper
+pandas
