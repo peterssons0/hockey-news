@@ -13,12 +13,11 @@ MATCH_WEBHOOK_URL = (
     or os.environ.get("DISCORD_NEWS_WEBHOOK_URL")
 )
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-SCHEDULE_PAGES_ENV = os.environ.get("MATCH_SCHEDULE_PAGES", "").strip()
 SEEN_MATCHES_FILE = "seen_round_matches.json"
 
-DEFAULT_SCHEDULE_PAGES = [
-    {"league": "SHL", "url": "https://www.hockeytabeller.se/shl/schema"},
-    {"league": "HockeyAllsvenskan", "url": "https://www.hockeytabeller.se/hockeyallsvenskan/schema"},
+SWEHOCKEY_SCHEDULES = [
+    {"league": "SHL", "season_id": "20961"},
+    {"league": "HockeyAllsvenskan", "season_id": "20962"},
 ]
 
 RSS_FEEDS = [
@@ -27,15 +26,7 @@ RSS_FEEDS = [
 ]
 
 PRIORITY_TEAMS = [
-    "Skellefteå", "Djurgården", "Frölunda", "Färjestad", "Luleå", "Brynäs", "AIK"
-]
-
-ALL_CLUBS = [
-    "Skellefteå", "Luleå", "Frölunda", "Färjestad", "Brynäs", "Björklöven",
-    "HV71", "Linköping", "Malmö", "Rögle", "Timrå", "Växjö", "Örebro", "Djurgården",
-    "Leksand", "MoDo", "AIK", "Södertälje", "Karlskoga", "Mora",
-    "Västerås", "Nybro", "Kalmar", "Almtuna", "Östersund", "Oskarshamn",
-    "Vimmerby", "Visby/Roma",
+    "Skellefteå AIK", "Djurgården", "Frölunda", "Färjestad", "Luleå", "Brynäs", "AIK"
 ]
 
 
@@ -70,163 +61,81 @@ def save_seen_matches(state):
         json.dump(payload, f, indent=2, ensure_ascii=False)
 
 
-def match_club_name(text):
-    low = text.lower()
-    for club in sorted(ALL_CLUBS, key=len, reverse=True):
-        if club.lower() in low:
-            return club
-    return None
-
-
-def parse_teams_from_line(line):
-    for sep in [" - ", " – ", " vs ", " · "]:
-        if sep in line:
-            parts = line.split(sep, 1)
+def split_game_teams(game_str):
+    for sep in [" - ", " – ", " vs "]:
+        if sep in game_str:
+            parts = game_str.split(sep, 1)
             home = clean_text(parts[0])
             away = clean_text(parts[1])
-            if 2 <= len(home) <= 35 and 2 <= len(away) <= 35:
-                combined = f"{home} {away}".lower()
-                if any(club.lower() in combined for club in ALL_CLUBS):
-                    return home, away
+            if home and away and home.lower() != away.lower():
+                return home, away
     return None, None
 
 
-def get_schedule_sources():
-    if SCHEDULE_PAGES_ENV:
-        custom = []
-        for u in SCHEDULE_PAGES_ENV.split(","):
-            url = u.strip()
-            if not url:
-                continue
-            league = "SHL" if "/shl/" in url.lower() else ("HockeyAllsvenskan" if "allsvenskan" in url.lower() else "Hockey")
-            custom.append({"league": league, "url": url})
-        return custom
-    return DEFAULT_SCHEDULE_PAGES
-
-
-def parse_json_matches(data, source_url, default_league):
-    items = []
-    if isinstance(data, list):
-        raw_list = data
-    elif isinstance(data, dict):
-        raw_list = data.get("matches") or data.get("games") or data.get("events") or []
-    else:
-        return items
-
-    for raw in raw_list:
-        if not isinstance(raw, dict):
-            continue
-        home = clean_text(str(raw.get("home") or raw.get("home_team") or ""))
-        away = clean_text(str(raw.get("away") or raw.get("away_team") or ""))
-        if not home or not away:
-            continue
-        start_time = clean_text(str(raw.get("start_time") or raw.get("date") or raw.get("commence_time") or ""))
-        league = clean_text(str(raw.get("league") or default_league))
-        key = hashlib.md5(f"{league}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
-        items.append({
-            "key": key,
-            "league": league,
-            "home": home,
-            "away": away,
-            "start_time": start_time,
-            "url": clean_text(str(raw.get("url") or source_url)),
-        })
-    return items
-
-
-def parse_html_matches(html_text, source_url, default_league):
-    items = []
-    seen_keys = set()
-    soup = BeautifulSoup(html_text, "html.parser")
-
-    for tr in soup.select("table tr"):
-        cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
-        if len(cells) < 2:
-            continue
-        joined = " ".join(cells)
-        home, away = None, None
-        for cell in cells:
-            h, a = parse_teams_from_line(cell)
-            if h and a:
-                home, away = h, a
-                break
-        if not home or not away:
-            home, away = parse_teams_from_line(joined)
-        if not home or not away:
-            continue
-        time_match = re.search(r"\b\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2})?\b|\b\d{1,2}:\d{2}\b", joined)
-        start_time = time_match.group(0) if time_match else ""
-        key = hashlib.md5(f"{source_url}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
-        if key not in seen_keys:
-            seen_keys.add(key)
-            items.append({
-                "key": key,
-                "league": default_league,
-                "home": home,
-                "away": away,
-                "start_time": start_time,
-                "url": source_url,
-            })
-
-    if not items:
-        current_day = ""
-        for el in soup.select("h1, h2, h3, h4, li, tr, div, p"):
-            txt = clean_text(el.get_text(" ", strip=True))
-            if not txt or len(txt) > 140:
-                continue
-            if re.search(r"\b(måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag)\s+\d{1,2}\s+[a-zåäö]+\b", txt, re.I):
-                current_day = txt
-                continue
-
-            h, a = parse_teams_from_line(txt)
-            if not (h and a):
-                clubs_found = []
-                for c in ALL_CLUBS:
-                    if re.search(rf"\b{re.escape(c)}\b", txt, re.I) and c not in clubs_found:
-                        clubs_found.append(c)
-                if len(clubs_found) >= 2:
-                    h, a = clubs_found[0], clubs_found[1]
-
-            if h and a and h != a:
-                time_match = re.search(r"\b\d{1,2}:\d{2}\b", txt)
-                clock = time_match.group(0) if time_match else ""
-                start_time = f"{current_day} {clock}".strip() if current_day else clock
-                key = hashlib.md5(f"{source_url}|{h}|{a}|{start_time}".lower().encode("utf-8")).hexdigest()
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    items.append({
-                        "key": key,
-                        "league": default_league,
-                        "home": h,
-                        "away": a,
-                        "start_time": start_time,
-                        "url": source_url,
-                    })
-
-    return items
+def is_upcoming_match(date_str, result_str):
+    if re.search(r"\d+\s*-\s*\d+", result_str or ""):
+        return False
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})$", (date_str or "").strip())
+    if m:
+        return m.group(1) >= today_str()
+    return True
 
 
 def fetch_matches():
-    sources = get_schedule_sources()
     matches = []
     headers = {"User-Agent": "Mozilla/5.0"}
 
-    for src in sources:
-        url = src["url"]
-        league = src["league"]
+    for item in SWEHOCKEY_SCHEDULES:
+        url = f"https://stats.swehockey.se/ScheduleAndResults/Schedule/{item['season_id']}"
         try:
-            r = requests.get(url, headers=headers, timeout=20)
+            r = requests.get(url, headers=headers, timeout=25)
             r.raise_for_status()
-            content_type = r.headers.get("Content-Type", "").lower()
-            if "application/json" in content_type:
-                found = parse_json_matches(r.json(), url, league)
-            else:
-                try:
-                    found = parse_json_matches(r.json(), url, league)
-                except ValueError:
-                    found = parse_html_matches(r.text, url, league)
-            print(f"Hämtade {len(found)} matchrader från {url}")
-            matches.extend(found)
+            soup = BeautifulSoup(r.text, "html.parser")
+
+            found_count = 0
+            for tr in soup.select("table tr"):
+                cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
+                if len(cells) < 3:
+                    continue
+
+                date_val = ""
+                time_val = ""
+                game_val = ""
+                result_val = ""
+
+                for c in cells:
+                    if re.match(r"^\d{4}-\d{2}-\d{2}$", c) and not date_val:
+                        date_val = c
+                    elif re.match(r"^\d{1,2}:\d{2}$", c) and not time_val:
+                        time_val = c
+                    elif not game_val and (" - " in c or " – " in c or " vs " in c) and not re.match(r"^\d+\s*-\s*\d+", c):
+                        game_val = c
+                    elif re.match(r"^\d+\s*-\s*\d+", c):
+                        result_val = c
+
+                if not game_val:
+                    continue
+                if not is_upcoming_match(date_val, result_val):
+                    continue
+
+                home, away = split_game_teams(game_val)
+                if not home or not away:
+                    continue
+
+                start_time = f"{date_val} {time_val}".strip()
+                key = hashlib.md5(f"{item['league']}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
+
+                matches.append({
+                    "key": key,
+                    "league": item["league"],
+                    "home": home,
+                    "away": away,
+                    "start_time": start_time,
+                    "url": url,
+                })
+                found_count += 1
+
+            print(f"Hämtade {found_count} kommande matcher från {url}")
         except Exception as exc:
             print(f"Kunde inte hämta schema från {url}: {exc}")
 
@@ -291,7 +200,7 @@ def generate_match_reflection(match, quotes):
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+        f"gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
     )
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
 
