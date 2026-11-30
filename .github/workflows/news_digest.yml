@@ -1,0 +1,46 @@
+name: Hockey Snackis Digest
+
+on:
+  schedule:
+    # ~14:00, 17:00 och 20:00 svensk vintertid (UTC+1)
+    - cron: '0 13,16,19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  post-digest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hämta kod från arkivet
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Installera Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installera beroenden
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Kör AI-snackisbot
+        env:
+          DISCORD_NEWS_WEBHOOK_URL: ${{ secrets.DISCORD_NEWS_WEBHOOK_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python article_bot.py
+
+      - name: Spara historik (seen_articles.json)
+        run: |
+          git config --global user.name "SnackisBot"
+          git config --global user.email "bot@noreply.github.com"
+          git add seen_articles.json
+          if ! git diff --staged --quiet; then
+            git commit -m "Uppdatera sedda snackisartiklar"
+            git pull --rebase origin "${GITHUB_REF_NAME:-main}"
+            git push
+          fi
