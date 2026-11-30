@@ -228,7 +228,8 @@ def fetch_team_standings():
             pts_idx = None
             team_idx = None
             rank_idx = None
-            gf_ga_idx = None
+            diff_idx = None
+            record_idx = None
 
             for idx, h in enumerate(header_cells):
                 if h in ("#", "pos", "rank", "nr"):
@@ -239,8 +240,10 @@ def fetch_team_standings():
                     gp_idx = idx
                 elif h in ("pts", "p", "poäng", "points"):
                     pts_idx = idx
-                elif h in ("g", "goals", "mål", "gf-ga", "g+/-"):
-                    gf_ga_idx = idx
+                elif h in ("+/-", "diff", "goal diff", "målskillnad"):
+                    diff_idx = idx
+                elif h in ("w-t-l", "w-l", "record", "v-o-f"):
+                    record_idx = idx
 
             for tr in table.select("tr"):
                 cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
@@ -276,18 +279,25 @@ def fetch_team_standings():
                     else ""
                 )
 
-                gf_ga = (
-                    cells[gf_ga_idx]
-                    if gf_ga_idx is not None and gf_ga_idx < len(cells)
-                    else next((c for c in cells if re.match(r"^\d+\s*[-:]\s*\d+$", c)), "")
+                diff_val = (
+                    cells[diff_idx]
+                    if diff_idx is not None and diff_idx < len(cells) and re.match(r"^[+-]?\d+$", cells[diff_idx])
+                    else ""
+                )
+
+                record_val = (
+                    cells[record_idx]
+                    if record_idx is not None and record_idx < len(cells)
+                    else ""
                 )
 
                 stats_by_row.append({
                     "team": team_val,
                     "rank": rank_val,
                     "gp": gp_val,
-                    "gf_ga": gf_ga,
                     "pts": pts_val,
+                    "diff": diff_val,
+                    "record": record_val,
                     "raw_cells": cells,
                 })
     except Exception as exc:
@@ -306,8 +316,10 @@ def find_team_stat(team_name, standings_rows):
                 parts.append(f"{row['pts']} poäng")
             if row["gp"]:
                 parts.append(f"{row['gp']} matcher")
-            if row["gf_ga"]:
-                parts.append(f"mål {row['gf_ga'].replace(' ', '')}")
+            if row["record"]:
+                parts.append(f"rad {row['record']}")
+            if row["diff"]:
+                parts.append(f"+/- {row['diff']}")
             if parts:
                 return ", ".join(parts)
             return f"tabellrad: {' | '.join(row['raw_cells'])}"
@@ -390,8 +402,8 @@ def build_fallback_text(match, quotes, home_stat, away_stat):
         (
             f"Det är ingen brist på puls när {home_short} ({home_stat}) och {away_short} "
             f"({away_stat}) drabbar samman i SHL. När tabellgrannar möts på det här sättet "
-            f"handlar det inte bara om två poäng – det handlar om att sätta en tydlig signal "
-            f"om vem som tar kommandot i den här delen av säsongen."
+            f"handlar det inte bara om poäng – det handlar om att visa vem som har mest "
+            f"självförtroende och skärpa när det bränner till."
         ),
     ]
 
@@ -407,9 +419,9 @@ def build_fallback_text(match, quotes, home_stat, away_stat):
             "",
             "**Snackisar & detaljer att hålla koll på**",
             (
-                f"{snack_body} Frågan i chatten är hur snabbt det sätter sig när det blir skarpt "
-                f"läge – ibland räcker ett enda namn eller ett oväntat besked för att hela "
-                f"omklädningsrummet ska få ny tändning."
+                f"{snack_body} I chatten lär det snackas en hel del om hur snabbt det klickar "
+                f"när det väl är skarpt läge – ibland räcker ett enda besked eller en ny "
+                f"formation för att lyfta energin i hela omklädningsrummet."
             ),
         ])
 
@@ -417,10 +429,10 @@ def build_fallback_text(match, quotes, home_stat, away_stat):
         "",
         "**Matchen i matchen**",
         (
-            f"Här står det och väger mellan {home_short}s förmåga att driva upp farten och skapa "
-            f"långa anfall mot {away_short}s tålamod i mittzon och vassa spelvändningar. "
-            f"Håll ett extra öga på tekningarna, kamperna framför mål och special teams – i jämna "
-            f"SHL-matcher är det ofta en enda detalj i powerplay eller boxplay som avgör allt."
+            f"Den verkliga nyckeln ligger i hur {home_short} hanterar tempot och presspelet "
+            f"mot ett {away_short} som vill styra matchbilden på sitt sätt. Håll koll på "
+            f"tekningar, kamperna framför mål och special teams – i jämna matcher är det ofta "
+            f"en enda detalj i powerplay eller boxplay som tippar över vågskålen."
         ),
     ])
     return "\n".join(lines)
@@ -450,8 +462,8 @@ def generate_match_reflection(match, quotes, home_stat, away_stat):
         "exakt matchtid och liga SHL. "
         "Börja med en kort fetstilt rubrik (`**...**`) och använd sedan 3 tydliga delrubriker i fetstil: "
         "**Läget i tabellen & formen**, **Snackisar & detaljer att hålla koll på** och **Matchen i matchen**. "
-        "Under varje delrubrik skriver du 3–4 flytande meningar (totalt cirka 200–270 ord) med konkreta detaljer, "
-        "intressanta infallsvinklar utifrån nyhetsunderlaget och en skarp 'matchen i matchen'-duell "
+        "Under varje delrubrik skriver du 3–4 flytande meningar (totalt cirka 200–270 ord) med konkreta siffror "
+        "från lagstatistiken nedan, intressanta infallsvinklar utifrån nyhetsunderlaget och en skarp 'matchen i matchen'-duell "
         "(till exempel fart/omställningar, målvakts-/special teams-kamp eller nyckelspelares betydelse). "
         "Lägg gärna in en liten skämtsam chatt-pik där det passar. "
         "Använd 1–2 sparsamma emojis och inga länkar. "
