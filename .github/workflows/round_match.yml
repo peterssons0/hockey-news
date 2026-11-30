@@ -1,0 +1,42 @@
+name: Round Match Reflection
+
+on:
+  schedule:
+    - cron: "0 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  post-round-match:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run round match bot
+        env:
+          DISCORD_MATCH_WEBHOOK_URL: ${{ secrets.DISCORD_MATCH_WEBHOOK_URL }}
+          DISCORD_NEWS_WEBHOOK_URL: ${{ secrets.DISCORD_NEWS_WEBHOOK_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MATCH_SCHEDULE_URL: ${{ secrets.MATCH_SCHEDULE_URL }}
+        run: python round_match_bot.py
+
+      - name: Commit updated seen_round_matches.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add seen_round_matches.json
+          if ! git diff --staged --quiet; then
+            git commit -m "Update seen round matches [skip ci]"
+            git push
+          fi
