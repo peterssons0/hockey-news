@@ -200,31 +200,71 @@ def fetch_team_standings():
         r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
 
-        for tr in soup.select("table tr"):
-            cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
-            if len(cells) < 7:
-                continue
-            rank_val = cells[0] if re.match(r"^\d+$", cells[0]) else ""
-            team_val = ""
-            for c in cells[1:4]:
-                if re.search(r"[A-Za-zÅÄÖåäö]{2,}", c) and not re.match(r"^\d+:\d+$", c):
-                    team_val = c
-                    break
-            if not team_val:
-                continue
+        for table in soup.select("table"):
+            header_cells = [
+                clean_text(th.get_text(" ", strip=True)).lower()
+                for th in table.select("tr th")
+            ]
 
-            gf_ga = next((c for c in cells if re.match(r"^\d+\s*:\s*\d+$", c)), "")
-            nums = [c for c in cells if re.match(r"^-?\d+$", c)]
-            gp = nums[1] if len(nums) > 1 else ""
-            pts = nums[-1] if nums else ""
+            gp_idx = None
+            pts_idx = None
+            team_idx = None
+            rank_idx = None
 
-            stats_by_row.append({
-                "team": team_val,
-                "rank": rank_val,
-                "gp": gp,
-                "gf_ga": gf_ga,
-                "pts": pts,
-            })
+            for idx, h in enumerate(header_cells):
+                if h in ("#", "pos", "rank", "nr"):
+                    rank_idx = idx
+                elif h in ("team", "lag", "club", "förening"):
+                    team_idx = idx
+                elif h in ("gp", "sp", "m", "games", "matcher"):
+                    gp_idx = idx
+                elif h in ("pts", "p", "poäng", "points"):
+                    pts_idx = idx
+
+            for tr in table.select("tr"):
+                cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
+                if len(cells) < 3:
+                    continue
+
+                if team_idx is not None and team_idx < len(cells):
+                    team_val = cells[team_idx]
+                else:
+                    team_val = next(
+                        (c for c in cells if re.search(r"[A-Za-zÅÄÖåäö]{2,}", c) and not re.match(r"^\d+:\d+$", c)),
+                        "",
+                    )
+
+                if not team_val or re.match(r"^\d+$", team_val):
+                    continue
+
+                rank_val = (
+                    cells[rank_idx]
+                    if rank_idx is not None and rank_idx < len(cells) and re.match(r"^\d+$", cells[rank_idx])
+                    else (cells[0] if re.match(r"^\d+$", cells[0]) else "")
+                )
+
+                gp_val = (
+                    cells[gp_idx]
+                    if gp_idx is not None and gp_idx < len(cells) and re.match(r"^-?\d+$", cells[gp_idx])
+                    else ""
+                )
+
+                pts_val = (
+                    cells[pts_idx]
+                    if pts_idx is not None and pts_idx < len(cells) and re.match(r"^-?\d+$", cells[pts_idx])
+                    else ""
+                )
+
+                gf_ga = next((c for c in cells if re.match(r"^\d+\s*[-:]\s*\d+$", c)), "")
+
+                stats_by_row.append({
+                    "team": team_val,
+                    "rank": rank_val,
+                    "gp": gp_val,
+                    "gf_ga": gf_ga,
+                    "pts": pts_val,
+                    "raw_cells": cells,
+                })
     except Exception as exc:
         print(f"Kunde inte hämta SHL-tabell: {exc}")
 
@@ -238,12 +278,14 @@ def find_team_stat(team_name, standings_rows):
             if row["rank"]:
                 parts.append(f"plats {row['rank']}")
             if row["pts"]:
-                parts.append(f"{row['pts']} p")
+                parts.append(f"{row['pts']} poäng")
             if row["gp"]:
                 parts.append(f"{row['gp']} matcher")
             if row["gf_ga"]:
                 parts.append(f"mål {row['gf_ga'].replace(' ', '')}")
-            return ", ".join(parts) if parts else "ingen tabellrad hittad"
+            if parts:
+                return ", ".join(parts)
+            return f"tabellrad: {' | '.join(row['raw_cells'])}"
     return "ingen tabellrad hittad"
 
 
@@ -405,6 +447,9 @@ def run():
 
     home_stat = find_team_stat(best_match["home"], standings_rows)
     away_stat = find_team_stat(best_match["away"], standings_rows)
+    print(f"Statistik {best_match['home']}: {home_stat}")
+    print(f"Statistik {best_match['away']}: {away_stat}")
+
     quotes = find_matching_quotes(best_match["home"], best_match["away"], articles)
 
     msg = generate_match_reflection(best_match, quotes, home_stat, away_stat)
