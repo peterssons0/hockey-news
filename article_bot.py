@@ -12,6 +12,7 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 SEEN_FILE = "seen_articles.json"
 
 MAX_POSTS_PER_DAY = 3
+BOT_USERNAME = "Snackis-AI"
 
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
@@ -73,6 +74,7 @@ def save_state(state):
 def clean_text(raw):
     txt = html.unescape(re.sub(r"<[^>]+>", " ", raw or ""))
     txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
+    txt = re.sub(r"\.\.\.+", "…", txt)
     return re.sub(r"\s+", " ", txt).strip()
 
 
@@ -91,46 +93,40 @@ def score_article(title, summary):
     for team in PRIORITY_TEAMS:
         if team.lower() in combined:
             score += 2
-    if any(w in combined for w in ["krönika", "intervju", "profil", "besked", "tvingas", "chock", "framtid", "slutspel"]):
+    if any(w in combined for w in ["krönika", "intervju", "profil", "besked", "tvingas", "chock", "framtid", "slutspel", "skada"]):
         score += 2
     return score
 
 
 def rewrite_with_gemini(source, title, summary, link):
-    fallback = (
-        f"**{title}**\n"
-        f"{clean_text(summary)[:220]}...\n"
-        f"Vad säger ni i chatten – överreaktion eller rätt läge? [Läs artikeln]({link})"
-    )
+    cleaned = clean_text(summary)
+    fallback = f"{cleaned}\nVad säger ni i chatten?\n{link}"
     if not GEMINI_API_KEY:
+        print("Varning: GEMINI_API_KEY saknas, använder fallback.")
         return fallback
 
     prompt = (
-        "Du skriver korta, rapp och lättsam hockeysnackis för en svensk Discord-kanal om SHL och HockeyAllsvenskan. "
-        "Skriv om artikeln nedan på svenska i 3–4 korta rader med lite glimt i ögat och naturlig snacketon, utan klyschor eller emojis i överflöd. "
+        "Skriv ett kort, rapp och lättsamt inlägg på svenska för en hockeychatt på Discord om SHL och HockeyAllsvenskan. "
+        "Skriv utan rubrik och utan länktext i max 3 korta rader med naturlig snacketon och glimt i ögat, utan klyschor eller många emojis. "
         "Avsluta med en kort fråga till chatten. Hitta inte på fakta som inte står i underlaget.\n\n"
         f"Källa: {source}\n"
         f"Rubrik: {title}\n"
-        f"Sammanfattning: {clean_text(summary)}\n"
-        f"Länk: {link}"
+        f"Underlag: {cleaned}"
     )
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
         f"gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
     )
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}]
-    }
+    payload = {"contents": [{"parts": [{"text": prompt}]}]}
 
     try:
         r = requests.post(url, json=payload, timeout=20)
         r.raise_for_status()
         data = r.json()
         text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        if link not in text:
-            text = f"{text}\n{link}"
-        return text
+        text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
+        return f"{text}\n{link}"
     except Exception as exc:
         print(f"Gemini-fel, använder fallback: {exc}")
         return fallback
@@ -140,7 +136,11 @@ def post_to_channel(message_text):
     if not WEBHOOK_URL:
         print("Varning: DISCORD_NEWS_WEBHOOK_URL saknas!")
         return
-    r = requests.post(WEBHOOK_URL, json={"content": message_text}, timeout=15)
+    payload = {
+        "username": BOT_USERNAME,
+        "content": message_text,
+    }
+    r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
     r.raise_for_status()
 
 
