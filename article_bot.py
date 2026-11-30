@@ -84,7 +84,13 @@ def is_interesting_article(title, summary):
         return False
     if any(w in title.lower() for w in SKIP_TRANSFER_COACH_WORDS):
         return False
-    return any(club.lower() in combined for club in ALL_CLUBS) or "shl" in combined or "hockeyallsvenskan" in combined
+    return (
+        any(club.lower() in combined for club in ALL_CLUBS)
+        or "shl" in combined
+        or "hockeyallsvenskan" in combined
+        or "power ranking" in combined
+        or "maktranking" in combined
+    )
 
 
 def score_article(title, summary):
@@ -95,6 +101,8 @@ def score_article(title, summary):
             score += 2
     if any(w in combined for w in ["besked", "tvingas", "chock", "avstängd", "skada", "kris", "slutspel", "toppmöte", "beslut"]):
         score += 2
+    if any(w in combined for w in ["power ranking", "maktranking"]):
+        score += 3
     return score
 
 
