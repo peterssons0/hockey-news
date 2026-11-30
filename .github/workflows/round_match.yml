@@ -28,7 +28,6 @@ jobs:
           DISCORD_MATCH_WEBHOOK_URL: ${{ secrets.DISCORD_MATCH_WEBHOOK_URL }}
           DISCORD_NEWS_WEBHOOK_URL: ${{ secrets.DISCORD_NEWS_WEBHOOK_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          MATCH_SCHEDULE_URL: ${{ secrets.MATCH_SCHEDULE_URL }}
         run: python round_match_bot.py
 
       - name: Commit updated seen_round_matches.json
