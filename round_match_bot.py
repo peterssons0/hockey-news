@@ -6,14 +6,19 @@ import hashlib
 from datetime import datetime, timezone
 import requests
 import feedparser
+from bs4 import BeautifulSoup
 
 MATCH_WEBHOOK_URL = (
     os.environ.get("DISCORD_MATCH_WEBHOOK_URL")
     or os.environ.get("DISCORD_NEWS_WEBHOOK_URL")
 )
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-MATCH_SCHEDULE_URL = os.environ.get("MATCH_SCHEDULE_URL", "").strip()
 SEEN_MATCHES_FILE = "seen_round_matches.json"
+
+SCHEDULE_PAGES = [
+    {"league": "SHL", "url": "https://www.hockeytabeller.se/shl/schema"},
+    {"league": "HockeyAllsvenskan", "url": "https://www.hockeytabeller.se/allsvenskan/schema"},
+]
 
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
@@ -56,22 +61,58 @@ def save_seen_matches(state):
         json.dump(payload, f, indent=2, ensure_ascii=False)
 
 
+def parse_teams_from_line(line):
+    for sep in [" - ", " – ", " vs "]:
+        if sep in line:
+            parts = line.split(sep, 1)
+            home = clean_text(parts[0])
+            away = clean_text(parts[1])
+            if 2 <= len(home) <= 35 and 2 <= len(away) <= 35:
+                return home, away
+    return None, None
+
+
 def fetch_matches():
-    if not MATCH_SCHEDULE_URL:
-        print("MATCH_SCHEDULE_URL är inte satt – hoppar över matchhämtning.")
-        return []
-    try:
-        r = requests.get(MATCH_SCHEDULE_URL, timeout=20)
-        r.raise_for_status()
-        data = r.json()
-        if isinstance(data, list):
-            return data
-        if isinstance(data, dict):
-            return data.get("matches") or data.get("games") or data.get("events") or []
-        return []
-    except Exception as exc:
-        print(f"Kunde inte hämta spelschema: {exc}")
-        return []
+    matches = []
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    for page in SCHEDULE_PAGES:
+        try:
+            r = requests.get(page["url"], headers=headers, timeout=20)
+            r.raise_for_status()
+            soup = BeautifulSoup(r.text, "html.parser")
+
+            for tr in soup.select("table tr"):
+                cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
+                if len(cells) < 2:
+                    continue
+                joined = " ".join(cells)
+                home, away = None, None
+                for cell in cells:
+                    h, a = parse_teams_from_line(cell)
+                    if h and a:
+                        home, away = h, a
+                        break
+                if not home or not away:
+                    continue
+
+                time_match = re.search(r"\b\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2})?\b|\b\d{1,2}:\d{2}\b", joined)
+                start_time = time_match.group(0) if time_match else ""
+                key = hashlib.md5(f"{page['league']}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
+
+                matches.append({
+                    "key": key,
+                    "league": page["league"],
+                    "home": home,
+                    "away": away,
+                    "start_time": start_time,
+                    "round": "",
+                    "url": page["url"],
+                })
+        except Exception as exc:
+            print(f"Kunde inte hämta schema från {page['url']}: {exc}")
+
+    return matches
 
 
 def fetch_matching_quotes(home, away):
@@ -96,37 +137,12 @@ def fetch_matching_quotes(home, away):
     return quotes
 
 
-def normalize_match(raw):
-    home = str(raw.get("home") or raw.get("home_team") or "").strip()
-    away = str(raw.get("away") or raw.get("away_team") or "").strip()
-    start_time = str(raw.get("start_time") or raw.get("date") or raw.get("commence_time") or "").strip()
-    league = str(raw.get("league") or "SHL / HockeyAllsvenskan").strip()
-    round_num = str(raw.get("round") or "").strip()
-    url = str(raw.get("url") or "").strip()
-
-    if not home or not away:
-        return None
-
-    match_key = hashlib.md5(f"{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
-    return {
-        "key": match_key,
-        "home": home,
-        "away": away,
-        "start_time": start_time,
-        "league": league,
-        "round": round_num,
-        "url": url,
-    }
-
-
 def score_match(match):
     text = f"{match['home']} {match['away']} {match['league']}".lower()
     score = 1
     for team in PRIORITY_TEAMS:
         if team.lower() in text:
             score += 3
-    if match["round"]:
-        score += 1
     return score
 
 
@@ -150,7 +166,6 @@ def generate_match_reflection(match, quotes):
         "Lyft vad som står på spel, nyckelfaktorer på isen och väv in eventuella uttalanden från tränare eller spelare om det finns i underlaget nedan. "
         "Avsluta inte med någon tjatig standardfras. Hitta inte på fakta eller citat som inte finns i underlaget.\n\n"
         f"Liga: {match['league']}\n"
-        f"Omgång: {match['round'] or 'Okänd'}\n"
         f"Match: {match['home']} vs {match['away']}\n"
         f"Tid: {match['start_time'] or 'Ej angiven'}\n\n"
         f"Försnack / intervjuer från flöden:\n{quotes_block}"
@@ -189,12 +204,11 @@ def post_to_channel(content):
 def run():
     state = load_seen_matches()
     seen_set = set(state["matches"])
-    raw_matches = fetch_matches()
+    matches = fetch_matches()
 
     candidates = []
-    for raw in raw_matches:
-        m = normalize_match(raw)
-        if not m or m["key"] in seen_set:
+    for m in matches:
+        if m["key"] in seen_set:
             continue
         candidates.append((score_match(m), m))
 
