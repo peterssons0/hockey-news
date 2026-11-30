@@ -9,6 +9,8 @@ import feedparser
 
 WEBHOOK_URL = os.environ.get("DISCORD_NEWS_WEBHOOK_URL")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN")
+DISCORD_CHANNEL_ID = os.environ.get("DISCORD_CHANNEL_ID")
 SEEN_FILE = "seen_articles.json"
 
 MAX_POSTS_PER_DAY = 3
@@ -106,6 +108,26 @@ def score_article(title, summary):
     return score
 
 
+def last_message_is_bot():
+    if not DISCORD_BOT_TOKEN or not DISCORD_CHANNEL_ID:
+        return False
+    url = f"https://discord.com/api/v10/channels/{DISCORD_CHANNEL_ID}/messages?limit=1"
+    headers = {"Authorization": f"Bot {DISCORD_BOT_TOKEN}"}
+    try:
+        r = requests.get(url, headers=headers, timeout=15)
+        if not r.ok:
+            print(f"Kunde inte läsa senaste kanalmeddelandet ({r.status_code}).")
+            return False
+        messages = r.json()
+        if not messages:
+            return False
+        author = messages[0].get("author", {})
+        return bool(author.get("bot")) or "webhook_id" in messages[0]
+    except Exception as exc:
+        print(f"Fel vid koll av senaste kanalmeddelande: {exc}")
+        return False
+
+
 def rewrite_with_gemini(source, title, summary, link):
     cleaned = clean_text(summary)
     fallback = f"{cleaned}\n{link}"
@@ -115,8 +137,8 @@ def rewrite_with_gemini(source, title, summary, link):
 
     prompt = (
         "Du skriver snabba, kaxiga och lättlästa snackisinlägg på svenska för en hockeychatt på Discord om SHL och HockeyAllsvenskan. "
-        "Skriv utan rubrik och utan länk i max 2–3 korta meningar med naturlig snacketon och glimt i ögat. "
-        "Undvik klyschor, utropstecken i överflöd och upprepande avslutningsfraser. "
+        "Skriv utan rubrik och utan länk i 2–3 korta meningar med naturlig snacketon och glimt i ögat. "
+        "Avsluta inte med någon standardfras som 'vad säger ni i chatten' eller liknande, och undvik klyschor och många emojis. "
         "Hitta inte på fakta som inte står i underlaget.\n\n"
         f"Källa: {source}\n"
         f"Rubrik: {title}\n"
@@ -192,6 +214,8 @@ def run():
 
     if first_run:
         print("Första körningen klar: befintliga artiklar sparade som baslinje.")
+    elif last_message_is_bot():
+        print("Senaste meddelandet i kanalen är redan från bot/webhook – väntar på svar innan nästa post.")
     elif state["count"] < MAX_POSTS_PER_DAY and candidates:
         candidates.sort(key=lambda x: x["score"], reverse=True)
         best = candidates[0]
