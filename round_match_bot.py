@@ -19,6 +19,7 @@ SEEN_MATCHES_FILE = "seen_round_matches.json"
 
 SHL_SCHEDULE_URL = "https://stats.swehockey.se/ScheduleAndResults/Schedule/20961"
 SHL_STANDINGS_URL = "https://stats.swehockey.se/ScheduleAndResults/Standings/20961"
+SHL_SCORING_URL = "https://stats.swehockey.se/Players/Statistics/ScoringLeaders/20961"
 LEAGUE_NAME = "SHL"
 STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 
@@ -37,7 +38,7 @@ INTERESTING_KEYWORDS = [
     "comeback", "tillbaka", "skada", "skadad", "avstängd", "nyförvärv",
     "värvar", "kedja", "målvakt", "powerplay", "boxplay", "svit",
     "förlustsvit", "vinstsvit", "press", "krav", "säger", "utspel",
-    "tränare", "lämnar", "sparkas", "kapten", "publik", "hemmaplan", "borta"
+    "tränare", "lämnar", "sparkas", "kapten", "måltorka", "petad", "form"
 ]
 
 
@@ -117,7 +118,9 @@ def team_search_terms(team_name):
         team_name.lower(),
     ).strip()
     if "djurgården" in cleaned:
-        return ["djurgården", "djurgårdens"]
+        return ["djurgården", "djurgårdens", "dif"]
+    if "björklöven" in cleaned:
+        return ["björklöven", "löven"]
     if not cleaned:
         return [team_name.lower()]
     terms = {cleaned}
@@ -225,76 +228,39 @@ def fetch_team_standings():
         soup = BeautifulSoup(r.text, "html.parser")
 
         for table in soup.select("table"):
-            gp_idx = None
-            pts_idx = None
-            team_idx = None
-            rank_idx = None
-            diff_idx = None
-
             for tr in table.select("tr"):
                 row_cells = [
                     clean_text(cell.get_text(" ", strip=True))
                     for cell in tr.select("th, td")
                 ]
-                if len(row_cells) < 5:
+                if len(row_cells) < 6:
                     continue
 
-                lower_cells = [c.lower() for c in row_cells]
-                if any(h in ("gp", "sp", "pts", "poäng", "team", "lag") for h in lower_cells):
-                    for idx, h in enumerate(lower_cells):
-                        if h in ("#", "pos", "rank", "nr"):
-                            rank_idx = idx
-                        elif h in ("team", "lag", "club", "förening"):
-                            team_idx = idx
-                        elif h in ("gp", "sp", "m", "games", "matcher"):
-                            gp_idx = idx
-                        elif h in ("pts", "p", "poäng", "points"):
-                            pts_idx = idx
-                        elif h in ("+/-", "diff", "goal diff", "målskillnad"):
-                            diff_idx = idx
+                team_idx = None
+                for idx, c in enumerate(row_cells[:4]):
+                    if re.search(r"[A-Za-zÅÄÖåäö]{3,}", c) and c.lower() not in ("team", "lag", "club"):
+                        team_idx = idx
+                        break
+
+                if team_idx is None:
                     continue
 
-                if team_idx is not None and team_idx < len(row_cells):
-                    team_val = row_cells[team_idx]
-                else:
-                    team_val = next(
-                        (c for c in row_cells if re.search(r"[A-Za-zÅÄÖåäö]{2,}", c) and not re.match(r"^\d+:\d+$", c)),
-                        "",
-                    )
+                team_val = row_cells[team_idx]
+                rank_val = row_cells[0] if re.match(r"^\d+$", row_cells[0]) else ""
+                after_team = row_cells[team_idx + 1:]
 
-                if not team_val or re.match(r"^\d+$", team_val):
-                    continue
+                goals_ratio = next((c for c in after_team if re.match(r"^\d+\s*:\s*\d+$", c)), "")
+                ints = [c for c in after_team if re.match(r"^[+-]?\d+$", c)]
 
-                rank_val = (
-                    row_cells[rank_idx]
-                    if rank_idx is not None and rank_idx < len(row_cells) and re.match(r"^\d+$", row_cells[rank_idx])
-                    else (row_cells[0] if re.match(r"^\d+$", row_cells[0]) else "")
-                )
-
-                gp_val = (
-                    row_cells[gp_idx]
-                    if gp_idx is not None and gp_idx < len(row_cells) and re.match(r"^-?\d+$", row_cells[gp_idx])
-                    else ""
-                )
-
-                pts_val = (
-                    row_cells[pts_idx]
-                    if pts_idx is not None and pts_idx < len(row_cells) and re.match(r"^-?\d+$", row_cells[pts_idx])
-                    else ""
-                )
-
-                diff_val = (
-                    row_cells[diff_idx]
-                    if diff_idx is not None and diff_idx < len(row_cells) and re.match(r"^[+-]?\d+$", row_cells[diff_idx])
-                    else ""
-                )
+                gp_val = ints[0] if len(ints) >= 1 else ""
+                pts_val = ints[-1] if len(ints) >= 2 else ""
 
                 stats_by_row.append({
                     "team": team_val,
                     "rank": rank_val,
                     "gp": gp_val,
                     "pts": pts_val,
-                    "diff": diff_val,
+                    "goals": goals_ratio.replace(" ", ""),
                     "raw_cells": row_cells,
                 })
     except Exception as exc:
@@ -313,12 +279,68 @@ def find_team_stat(team_name, standings_rows):
                 parts.append(f"{row['pts']} poäng")
             if row["gp"]:
                 parts.append(f"{row['gp']} matcher")
-            if row["diff"]:
-                parts.append(f"+/- {row['diff']}")
+            if row["goals"]:
+                parts.append(f"mål {row['goals']}")
             if parts:
                 return ", ".join(parts)
             return f"tabellrad: {' | '.join(row['raw_cells'])}"
     return "ingen tabellrad hittad"
+
+
+def fetch_scoring_leaders():
+    players = []
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    try:
+        r = requests.get(SHL_SCORING_URL, headers=headers, timeout=20)
+        r.raise_for_status()
+        soup = BeautifulSoup(r.text, "html.parser")
+
+        for tr in soup.select("table tr"):
+            cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
+            if len(cells) < 6:
+                continue
+            if not re.match(r"^\d+$", cells[0]):
+                continue
+
+            name_val = cells[1]
+            team_val = cells[2]
+            nums = [c for c in cells[3:] if re.match(r"^\d+$", c)]
+            # Typisk ordning i Swehockey scoring leaders: GP, G, A, TP
+            if len(nums) >= 4 and len(name_val) >= 4:
+                players.append({
+                    "name": name_val,
+                    "team": team_val,
+                    "gp": nums[0],
+                    "g": nums[1],
+                    "a": nums[2],
+                    "tp": nums[3],
+                })
+    except Exception as exc:
+        print(f"Kunde inte hämta poängliga: {exc}")
+
+    return players
+
+
+def format_player_name(raw_name):
+    # Swehockey listar ofta "Efternamn, Förnamn"
+    if "," in raw_name:
+        parts = [p.strip() for p in raw_name.split(",", 1)]
+        if len(parts) == 2 and parts[0] and parts[1]:
+            return f"{parts[1]} {parts[0]}"
+    return raw_name
+
+
+def find_team_top_players(team_name, players, limit=2):
+    team_players = [
+        p for p in players
+        if text_mentions_team(p["team"], team_name) or text_mentions_team(team_name, p["team"])
+    ]
+    out = []
+    for p in team_players[:limit]:
+        nice_name = format_player_name(p["name"])
+        out.append(f"{nice_name} ({p['tp']} p: {p['g']}+{p['a']} på {p['gp']} matcher)")
+    return out
 
 
 def load_recent_articles():
@@ -331,7 +353,6 @@ def load_recent_articles():
         for entry in feed.entries[:55]:
             title = clean_text(entry.get("title", ""))
             summary = clean_text(entry.get("summary", ""))
-            # Hoppa över samlingsartiklar med bocklistor (t.ex. SHL-paneler)
             if "✓" in summary or "✓" in title:
                 continue
             if title or summary:
@@ -389,7 +410,7 @@ def clean_article_snippet(summary, title):
     return text.strip()
 
 
-def build_fallback_text(match, quotes, home_stat, away_stat):
+def build_fallback_text(match, quotes, home_stat, away_stat, home_leaders, away_leaders):
     home_short = short_team_name(match["home"])
     away_short = short_team_name(match["away"])
 
@@ -398,39 +419,49 @@ def build_fallback_text(match, quotes, home_stat, away_stat):
         "",
         "**Läget i tabellen & formen**",
         (
-            f"Det är ingen brist på nerv när {home_short} ({home_stat}) och {away_short} "
-            f"({away_stat}) drabbar samman i SHL. När två lag med mycket att bevisa möts på "
-            f"det här sättet räcker det inte att gå på halvfart – här gäller det att sätta tonen "
-            f"direkt från första nedsläpp och ta betalt när chanserna dyker upp."
+            f"Det är laddat för en viktig värdemätare när {home_short} ({home_stat}) tar emot "
+            f"{away_short} ({away_stat}) i SHL. Med de förutsättningarna i ryggen finns det noll "
+            f"utrymme att spara på krutet – det lag som sätter tempot och vinner kampen framför "
+            f"båda målen tidigt kommer ha ett rejält grepp om poängen."
         ),
     ]
 
-    if quotes:
-        snip = clean_article_snippet(quotes[0]["summary"], quotes[0]["title"])
-        lines.extend([
-            "",
-            "**Snackisar & detaljer att hålla koll på**",
-            (
-                f"{snip} Det sätter såklart extra krydda på försnacket – när det rör på sig runt "
-                f"truppen eller ledarstaben brukar energin skruvas upp direkt både på isen och på läktaren."
-            ),
-        ])
+    player_bits = []
+    if home_leaders:
+        player_bits.append(f"I {home_short} bär {home_leaders[0]} ett tungt offensivt lass")
+    if away_leaders:
+        player_bits.append(f"medan {away_short} lutar sig mycket mot {away_leaders[0]}")
+
+    if player_bits or quotes:
+        lines.extend(["", "**Formspelare & vilka som behöver steppa upp**"])
+        body_parts = []
+        if player_bits:
+            body_parts.append(
+                ", ".join(player_bits)
+                + ". När poängkungarna ligger under hård punktmarkering krävs det att breddspelarna "
+                + "kliver fram i de avgörande bytena."
+            )
+        if quotes:
+            snip = clean_article_snippet(quotes[0]["summary"], quotes[0]["title"])
+            body_parts.append(
+                f"Dessutom sätter det här fart på snacket inför nedsläpp: {snip}"
+            )
+        lines.append(" ".join(body_parts))
 
     lines.extend([
         "",
         "**Matchen i matchen**",
         (
-            f"Nyckeln ligger i om {home_short} lyckas driva upp farten och bita sig fast i anfallszon, "
-            f"eller om {away_short} kan stänga ner mittzonen och straffa hemmalaget i spelvändningarna. "
-            f"Håll också koll på disciplinen – i jämna SHL-matcher är det ofta special teams i tredje "
-            f"perioden som fäller avgörandet."
+            f"Frågan är om {home_short}s spets lyckas bryta igenom {away_short}s defensiv i spel "
+            f"fem mot fem, eller om matchen tippar över när utvisningarna börjar dugga tätt. "
+            f"Får något av lagen träff i sitt första powerplay kan hela matchbilden vända på några minuter."
         ),
     ])
     return "\n".join(lines)
 
 
-def generate_match_reflection(match, quotes, home_stat, away_stat):
-    fallback = build_fallback_text(match, quotes, home_stat, away_stat)
+def generate_match_reflection(match, quotes, home_stat, away_stat, home_leaders, away_leaders):
+    fallback = build_fallback_text(match, quotes, home_stat, away_stat, home_leaders, away_leaders)
 
     if not GEMINI_API_KEY:
         print("Varning: GEMINI_API_KEY saknas, använder fallback.")
@@ -445,18 +476,24 @@ def generate_match_reflection(match, quotes, home_stat, away_stat):
         else "Inga specifika nyheter eller citat för dessa lag hittades i RSS-flödena."
     )
 
+    leaders_home_str = ", ".join(home_leaders) if home_leaders else "Inga hämtade"
+    leaders_away_str = ", ".join(away_leaders) if away_leaders else "Inga hämtade"
+
     prompt = (
         "Skriv en levande, engagerande och välskriven inför-matchen-analys på svenska för en hockeychatt på Discord. "
         "Skriv som en skarp hockeypolare som snackar med flyt, spets och glimt i ögat – undvik tråkiga klyschor. "
         "Använd korta lagnamn i löptexten (t.ex. Björklöven och Djurgården) och skriv ut matchtid och SHL. "
         "Börja med en kort fetstilt rubrik (`**...**`) och använd sedan 3 delrubriker i fetstil: "
-        "**Läget i tabellen & formen**, **Snackisar & detaljer att hålla koll på** och **Matchen i matchen**. "
-        "Skriv 3–4 flytande meningar under varje delrubrik (totalt cirka 180–240 ord) med konkreta siffror "
-        "och vinklar från underlaget nedan. Använd 1–2 sparsamma emojis och inga länkar. "
-        "Håll dig strikt till fakta och citat som faktiskt finns i underlaget nedan.\n\n"
+        "**Läget i tabellen & formen**, **Formspelare & vilka som behöver steppa upp** och **Matchen i matchen**. "
+        "Under varje delrubrik skriver du 3–4 flytande meningar (totalt cirka 200–260 ord). "
+        "Lyft in lagens poängledare, nyhetsläget/comebacker och resonera kring vilka nyckelspelare eller lagdelar som måste steppa upp "
+        "baserat på siffrorna och nyhetsunderlaget nedan. Använd 1–2 sparsamma emojis och inga länkar. "
+        "Håll dig strikt till fakta, namn och siffror som faktiskt finns i underlaget nedan – hitta inte på skador eller statistik.\n\n"
         f"Match: {home_short} mot {away_short} ({match['start_time']})\n"
-        f"Statistik {home_short}: {home_stat}\n"
-        f"Statistik {away_short}: {away_stat}\n\n"
+        f"Tabell {home_short}: {home_stat}\n"
+        f"Tabell {away_short}: {away_stat}\n"
+        f"Poängledare {home_short}: {leaders_home_str}\n"
+        f"Poängledare {away_short}: {leaders_away_str}\n\n"
         f"Underlag från nyhetsflöden:\n{quotes_block}"
     )
 
@@ -522,6 +559,7 @@ def run():
     round_candidates = [m for m in unseen if m["match_date"] == nearest_date]
     articles = load_recent_articles()
     standings_rows = fetch_team_standings()
+    scoring_players = fetch_scoring_leaders()
 
     ranked = sorted(
         round_candidates,
@@ -531,12 +569,17 @@ def run():
 
     home_stat = find_team_stat(best_match["home"], standings_rows)
     away_stat = find_team_stat(best_match["away"], standings_rows)
-    print(f"Statistik {best_match['home']}: {home_stat}")
-    print(f"Statistik {best_match['away']}: {away_stat}")
+    home_leaders = find_team_top_players(best_match["home"], scoring_players, limit=2)
+    away_leaders = find_team_top_players(best_match["away"], scoring_players, limit=2)
+
+    print(f"Statistik {best_match['home']}: {home_stat} | Topp: {home_leaders}")
+    print(f"Statistik {best_match['away']}: {away_stat} | Topp: {away_leaders}")
 
     quotes = find_matching_quotes(best_match["home"], best_match["away"], articles)
 
-    msg = generate_match_reflection(best_match, quotes, home_stat, away_stat)
+    msg = generate_match_reflection(
+        best_match, quotes, home_stat, away_stat, home_leaders, away_leaders
+    )
     post_to_channel(msg)
 
     state["matches"].append(best_match["key"])
