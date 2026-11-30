@@ -637,6 +637,8 @@ def post_to_channel(content):
     if not MATCH_WEBHOOK_URL:
         print("Varning: ingen webhook satt för matchanalys.")
         return
+    if len(content) > 1980:
+        content = content[:1977].rsplit(" ", 1)[0] + "…"
     r = requests.post(MATCH_WEBHOOK_URL, json={"content": content}, timeout=15)
     r.raise_for_status()
 
