@@ -70,6 +70,14 @@ def save_seen_matches(state):
         json.dump(payload, f, indent=2, ensure_ascii=False)
 
 
+def match_club_name(text):
+    low = text.lower()
+    for club in sorted(ALL_CLUBS, key=len, reverse=True):
+        if club.lower() in low:
+            return club
+    return None
+
+
 def parse_teams_from_line(line):
     for sep in [" - ", " – ", " vs ", " · "]:
         if sep in line:
@@ -161,14 +169,28 @@ def parse_html_matches(html_text, source_url, default_league):
             })
 
     if not items:
-        for el in soup.select("li, p, div, a"):
+        current_day = ""
+        for el in soup.select("h1, h2, h3, h4, li, tr, div, p"):
             txt = clean_text(el.get_text(" ", strip=True))
-            if len(txt) < 6 or len(txt) > 95:
+            if not txt or len(txt) > 140:
                 continue
+            if re.search(r"\b(måndag|tisdag|onsdag|torsdag|fredag|lördag|söndag)\s+\d{1,2}\s+[a-zåäö]+\b", txt, re.I):
+                current_day = txt
+                continue
+
             h, a = parse_teams_from_line(txt)
-            if h and a:
+            if not (h and a):
+                clubs_found = []
+                for c in ALL_CLUBS:
+                    if re.search(rf"\b{re.escape(c)}\b", txt, re.I) and c not in clubs_found:
+                        clubs_found.append(c)
+                if len(clubs_found) >= 2:
+                    h, a = clubs_found[0], clubs_found[1]
+
+            if h and a and h != a:
                 time_match = re.search(r"\b\d{1,2}:\d{2}\b", txt)
-                start_time = time_match.group(0) if time_match else ""
+                clock = time_match.group(0) if time_match else ""
+                start_time = f"{current_day} {clock}".strip() if current_day else clock
                 key = hashlib.md5(f"{source_url}|{h}|{a}|{start_time}".lower().encode("utf-8")).hexdigest()
                 if key not in seen_keys:
                     seen_keys.add(key)
