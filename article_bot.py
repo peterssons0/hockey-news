@@ -12,7 +12,6 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 SEEN_FILE = "seen_articles.json"
 
 MAX_POSTS_PER_DAY = 3
-BOT_USERNAME = "Snackis-AI"
 
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
@@ -141,7 +140,6 @@ def post_to_channel(message_text):
         print("Varning: DISCORD_NEWS_WEBHOOK_URL saknas!")
         return
     payload = {
-        "username": BOT_USERNAME,
         "content": message_text,
     }
     r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
