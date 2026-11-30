@@ -338,7 +338,6 @@ def score_interesting_match(match, articles):
 
 def clean_article_snippet(summary, title):
     text = clean_text(summary or title)
-    # Ta bort klickrubriks-prefix som 'Glädjebeskedet: "Jag siktar på spel": '
     text = re.sub(r'^[^:"]{2,35}:\s*"[^"]+"\s*:\s*', "", text)
     text = re.sub(r"^[^:]{2,30}:\s*", "", text)
     return text.strip()
@@ -350,9 +349,10 @@ def build_fallback_text(match, quotes, home_stat, away_stat):
         "",
         "**Läget i tabellen**",
         (
-            f"Det är ingen brist på nerv när {match['home']} ({home_stat}) och {match['away']} "
-            f"({away_stat}) drabbar samman i SHL. Båda lagen jagar viktiga kliv i tabellen, och i den "
-            f"här typen av matcher känns varje vunnen närkamp och varje poäng extra tungt."
+            f"{match['home']} ({home_stat}) och {match['away']} ({away_stat}) går in i den här omgången "
+            f"med lägen där varenda poäng väger tungt. Det är långt ifrån avgjort i tabellen, och i sådana "
+            f"här möten märks det fort vilka som kliver ut med skärpa och vilka som tvekar i första bytet. "
+            f"En trepoängare här kan ge ett riktigt skönt andrum innan det bär av mot nästa stopp."
         ),
     ]
 
@@ -362,8 +362,9 @@ def build_fallback_text(match, quotes, home_stat, away_stat):
             "",
             "**Snack & kuriosa**",
             (
-                f"{snippet} Det är klart att sådana besked sätter färg på snacket inför nedsläpp – "
-                f"särskilt när tempot skruvas upp direkt från första tekning."
+                f"{snippet} Det är klart att chattarna lär gå varma kring hur snabbt det klickar när "
+                f"det väl är skarpt läge på isen. I hockey händer det ibland att en enda injektion i "
+                f"omklädningsrummet räcker för att hela tempot i gruppen ska lyfta ett snäpp."
             ),
         ])
 
@@ -371,10 +372,10 @@ def build_fallback_text(match, quotes, home_stat, away_stat):
         "",
         "**Matchen i matchen**",
         (
-            f"Här handlar det mycket om {match['home']}s förmåga att sätta press och skapa tryck tidigt "
-            f"mot ett {match['away']} som gärna vill styra tempot på sina egna villkor. Håller lagen "
-            f"ihop defensiven utan onödiga utvisningar kan det avgöras på små detaljer i special teams "
-            f"under slutakten."
+            f"Den stora duellen handlar om ifall {match['home']} kan diktera tempot och trycka ner "
+            f"motståndaren djupt i egen zon, eller om {match['away']} lyckas låsa mittzonen och sticka upp "
+            f"i giftiga omställningar. Lägg därtill kampen framför kassen och i special teams – när det "
+            f"drar ihop sig sent i matchen är det ofta där små marginaler blir stora rubriker."
         ),
     ])
     return "\n".join(lines)
@@ -399,9 +400,8 @@ def generate_match_reflection(match, quotes, home_stat, away_stat):
         "krystat eller som en uppradning av klyschor. "
         "Börja med en kort fetstilt rubrik (`**...**`) med lagnamn och matchtid, och använd sedan 3 korta delrubriker i fetstil: "
         "**Läget i tabellen**, **Snack & kuriosa** och **Matchen i matchen**. "
-        "Under varje delrubrik skriver du 3–4 flytande meningar med naturliga övergångar (totalt cirka 170–230 ord). "
-        "Använd inte stela fraser som 'Inför nedsläpp kretsar mycket av uppsnacket kring det här' eller 'Den typen av besked brukar ge...'. "
-        "Baka istället in nyheterna och siffrorna sömlöst i berättelsen, lyft fram en konkret kamp under **Matchen i matchen** "
+        "Under varje delrubrik skriver du 3–4 flytande meningar med naturliga övergångar (totalt cirka 180–240 ord). "
+        "Baka in nyheterna och siffrorna sömlöst i berättelsen, lyft fram en konkret kamp under **Matchen i matchen** "
         "(till exempel fart/omställningar, målvakts-/boxplay-duell eller presspel) och lägg in en liten skämtsam vinkel där det passar. "
         "Använd 1–2 sparsamma emojis och inga länkar. "
         "Håll dig strikt till fakta och citat som faktiskt finns i underlaget nedan – hitta inte på resultat, citat eller skador.\n\n"
@@ -413,34 +413,32 @@ def generate_match_reflection(match, quotes, home_stat, away_stat):
         f"Aktuellt nyhets- och intervjuunderlag:\n{quotes_block}"
     )
 
-    models_to_try = ["gemini-3.8-flash", "gemini-2.5-flash"]
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
+    )
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
 
-    for model_name in models_to_try:
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={GEMINI_API_KEY}"
-        )
-        for attempt in range(2):
-            if attempt > 0:
-                time.sleep(2)
-            try:
-                r = requests.post(url, json=payload, timeout=25)
-                if r.status_code in (429, 503):
-                    print(f"{model_name} HTTP {r.status_code} (försök {attempt + 1})")
-                    continue
-                if not r.ok:
-                    print(f"{model_name} HTTP {r.status_code}: {r.text[:200]}")
-                    break
-                data = r.json()
-                text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                text = re.sub(r"https?://\S+", "", text).strip()
-                print(f"Genererade text med {model_name}.")
-                return text
-            except Exception as exc:
-                print(f"{model_name}-fel (försök {attempt + 1}): {exc}")
+    for attempt in range(3):
+        if attempt > 0:
+            time.sleep(2)
+        try:
+            r = requests.post(url, json=payload, timeout=15)
+            if r.status_code in (429, 503):
+                print(f"gemini-3.8-flash HTTP {r.status_code} (försök {attempt + 1})")
+                continue
+            if not r.ok:
+                print(f"gemini-3.8-flash HTTP {r.status_code}: {r.text[:200]}")
+                return fallback
+            data = r.json()
+            text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+            text = re.sub(r"https?://\S+", "", text).strip()
+            print("Genererade text med gemini-3.8-flash.")
+            return text
+        except Exception as exc:
+            print(f"gemini-3.8-flash-fel (försök {attempt + 1}): {exc}")
 
-    print("Alla Gemini-försök misslyckades, använder förbättrad fallback.")
+    print("Alla försök med gemini-3.8-flash misslyckades, använder förbättrad fallback.")
     return fallback
 
 
