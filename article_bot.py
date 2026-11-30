@@ -1,0 +1,200 @@
+import os
+import re
+import html
+import json
+import hashlib
+from datetime import datetime, timezone
+import requests
+import feedparser
+
+WEBHOOK_URL = os.environ.get("DISCORD_NEWS_WEBHOOK_URL")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+SEEN_FILE = "seen_articles.json"
+
+MAX_POSTS_PER_DAY = 3
+
+RSS_FEEDS = [
+    {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
+    {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/"},
+]
+
+PRIORITY_TEAMS = [
+    "Skellefteå", "Djurgården", "Frölunda", "Färjestad", "Luleå", "Brynäs", "AIK"
+]
+
+ALL_CLUBS = [
+    "Skellefteå", "Luleå", "Frölunda", "Färjestad", "Brynäs", "Björklöven",
+    "HV71", "Linköping", "Malmö", "Rögle", "Timrå", "Växjö", "Örebro", "Djurgården",
+    "Leksand", "MoDo", "AIK", "Södertälje", "Karlskoga", "Mora",
+    "Västerås", "Nybro", "Kalmar", "Almtuna", "Östersund", "Oskarshamn",
+    "Vimmerby", "Visby/Roma",
+]
+
+SKIP_TRANSFER_COACH_WORDS = [
+    "klar för", "värvar", "rykte", "ryktas", "lämnar", "bryter",
+    "skilda vägar", "lånas ut", "lånar", "förlänger", "nytt kontrakt",
+    "skriver på", "skrivit på", "sparkas", "sparkad", "entledigas",
+    "entledigad", "ny huvudtränare", "ny tränare", "tränarbyte",
+]
+
+SKIP_NOISE_WORDS = [
+    "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl",
+    "sänkte", "besegrade", "vann mot", "förlorade", "inför matchen",
+    "podden", "studio", "betyg",
+]
+
+
+def today_str():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def load_state():
+    if os.path.exists(SEEN_FILE):
+        with open(SEEN_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return {
+                "urls": set(data.get("urls", [])),
+                "date": data.get("date", today_str()),
+                "count": int(data.get("count", 0)),
+            }
+    return {"urls": set(), "date": today_str(), "count": 0}
+
+
+def save_state(state):
+    payload = {
+        "urls": list(state["urls"])[-500:],
+        "date": state["date"],
+        "count": state["count"],
+    }
+    with open(SEEN_FILE, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+
+
+def clean_text(raw):
+    txt = html.unescape(re.sub(r"<[^>]+>", " ", raw or ""))
+    txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def is_interesting_article(title, summary):
+    combined = f"{title} {summary}".lower()
+    if any(w in combined for w in SKIP_NOISE_WORDS):
+        return False
+    if any(w in title.lower() for w in SKIP_TRANSFER_COACH_WORDS):
+        return False
+    return any(club.lower() in combined for club in ALL_CLUBS) or "shl" in combined or "hockeyallsvenskan" in combined
+
+
+def score_article(title, summary):
+    combined = f"{title} {summary}".lower()
+    score = 1
+    for team in PRIORITY_TEAMS:
+        if team.lower() in combined:
+            score += 2
+    if any(w in combined for w in ["krönika", "intervju", "profil", "besked", "tvingas", "chock", "framtid", "slutspel"]):
+        score += 2
+    return score
+
+
+def rewrite_with_gemini(source, title, summary, link):
+    fallback = (
+        f"**{title}**\n"
+        f"{clean_text(summary)[:220]}...\n"
+        f"Vad säger ni i chatten – överreaktion eller rätt läge? [Läs artikeln]({link})"
+    )
+    if not GEMINI_API_KEY:
+        return fallback
+
+    prompt = (
+        "Du skriver korta, rapp och lättsam hockeysnackis för en svensk Discord-kanal om SHL och HockeyAllsvenskan. "
+        "Skriv om artikeln nedan på svenska i 3–4 korta rader med lite glimt i ögat och naturlig snacketon, utan klyschor eller emojis i överflöd. "
+        "Avsluta med en kort fråga till chatten. Hitta inte på fakta som inte står i underlaget.\n\n"
+        f"Källa: {source}\n"
+        f"Rubrik: {title}\n"
+        f"Sammanfattning: {clean_text(summary)}\n"
+        f"Länk: {link}"
+    )
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    )
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}]
+    }
+
+    try:
+        r = requests.post(url, json=payload, timeout=20)
+        r.raise_for_status()
+        data = r.json()
+        text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        if link not in text:
+            text = f"{text}\n{link}"
+        return text
+    except Exception as exc:
+        print(f"Gemini-fel, använder fallback: {exc}")
+        return fallback
+
+
+def post_to_channel(message_text):
+    if not WEBHOOK_URL:
+        print("Varning: DISCORD_NEWS_WEBHOOK_URL saknas!")
+        return
+    r = requests.post(WEBHOOK_URL, json={"content": message_text}, timeout=15)
+    r.raise_for_status()
+
+
+def run():
+    state = load_state()
+    current_day = today_str()
+    if state["date"] != current_day:
+        state["date"] = current_day
+        state["count"] = 0
+
+    first_run = len(state["urls"]) == 0
+    candidates = []
+    state_changed = False
+
+    for feed_info in RSS_FEEDS:
+        feed = feedparser.parse(feed_info["url"])
+        for entry in reversed(feed.entries[:25]):
+            title = html.unescape(entry.get("title", "")).strip()
+            link = entry.get("link", "").strip()
+            summary = entry.get("summary", "")
+            if not title or not link:
+                continue
+
+            url_id = hashlib.md5(link.encode("utf-8")).hexdigest()
+            if url_id in state["urls"]:
+                continue
+
+            state["urls"].add(url_id)
+            state_changed = True
+
+            if not first_run and is_interesting_article(title, summary):
+                candidates.append({
+                    "source": feed_info["source"],
+                    "title": title,
+                    "link": link,
+                    "summary": summary,
+                    "score": score_article(title, summary),
+                })
+
+    if first_run:
+        print("Första körningen klar: befintliga artiklar sparade som baslinje.")
+    elif state["count"] < MAX_POSTS_PER_DAY and candidates:
+        candidates.sort(key=lambda x: x["score"], reverse=True)
+        best = candidates[0]
+        msg = rewrite_with_gemini(best["source"], best["title"], best["summary"], best["link"])
+        post_to_channel(msg)
+        state["count"] += 1
+        print(f"Postade ({state['count']}/{MAX_POSTS_PER_DAY}): {best['title']}")
+    else:
+        print("Inget nytt att posta idag eller dagstaket nått.")
+
+    if state_changed or state["count"] > 0:
+        save_state(state)
+
+
+if __name__ == "__main__":
+    run()
