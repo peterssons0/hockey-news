@@ -2,6 +2,7 @@ import os
 import re
 import html
 import json
+import time
 import hashlib
 from datetime import datetime, timezone
 import requests
@@ -79,6 +80,16 @@ def is_upcoming_match(date_str, result_str):
     if m:
         return m.group(1) >= today_str()
     return True
+
+
+def parse_start_sort_key(start_time):
+    m = re.search(r"(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}):(\d{2}))?", start_time or "")
+    if m:
+        date_part = m.group(1)
+        hh = int(m.group(2)) if m.group(2) else 23
+        mm = int(m.group(3)) if m.group(3) else 59
+        return f"{date_part} {hh:02d}:{mm:02d}"
+    return "9999-12-31 23:59"
 
 
 def fetch_matches():
@@ -203,21 +214,29 @@ def generate_match_reflection(match, quotes):
         f"gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
     )
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    retry_delays = [2, 5]
 
-    try:
-        r = requests.post(url, json=payload, timeout=25)
-        if not r.ok:
-            print(f"Gemini HTTP {r.status_code}: {r.text[:300]}")
-            return fallback
-        data = r.json()
-        text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
-        if match["url"]:
-            return f"{text}\n{match['url']}"
-        return text
-    except Exception as exc:
-        print(f"Gemini-fel, använder fallback: {exc}")
-        return fallback
+    for attempt, delay in enumerate([0] + retry_delays):
+        if delay:
+            time.sleep(delay)
+        try:
+            r = requests.post(url, json=payload, timeout=25)
+            if r.status_code in (429, 503):
+                print(f"Gemini HTTP {r.status_code} (försök {attempt + 1})")
+                continue
+            if not r.ok:
+                print(f"Gemini HTTP {r.status_code}: {r.text[:300]}")
+                return fallback
+            data = r.json()
+            text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+            text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
+            if match["url"]:
+                return f"{text}\n{match['url']}"
+            return text
+        except Exception as exc:
+            print(f"Gemini-fel (försök {attempt + 1}): {exc}")
+
+    return fallback
 
 
 def post_to_channel(content):
@@ -243,7 +262,7 @@ def run():
         print("Ingen ny match att posta för omgången just nu.")
         return
 
-    candidates.sort(key=lambda item: item[0], reverse=True)
+    candidates.sort(key=lambda item: (-item[0], parse_start_sort_key(item[1]["start_time"])))
     _, best_match = candidates[0]
 
     quotes = fetch_matching_quotes(best_match["home"], best_match["away"])
