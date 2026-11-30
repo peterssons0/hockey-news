@@ -16,12 +16,22 @@ MATCH_WEBHOOK_URL = (
 )
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 SEEN_MATCHES_FILE = "seen_round_matches.json"
-
-SHL_SCHEDULE_URL = "https://stats.swehockey.se/ScheduleAndResults/Schedule/20961"
-SHL_STANDINGS_URL = "https://stats.swehockey.se/ScheduleAndResults/Standings/20961"
-SHL_SCORING_URL = "https://stats.swehockey.se/Players/Statistics/ScoringLeaders/20961"
-LEAGUE_NAME = "SHL"
 STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
+
+LEAGUES = [
+    {
+        "name": "SHL",
+        "schedule_url": "https://stats.swehockey.se/ScheduleAndResults/Schedule/20961",
+        "standings_url": "https://stats.swehockey.se/ScheduleAndResults/Standings/20961",
+        "scoring_url": "https://stats.swehockey.se/Players/Statistics/ScoringLeaders/20961",
+    },
+    {
+        "name": "HockeyAllsvenskan",
+        "schedule_url": "https://stats.swehockey.se/ScheduleAndResults/Schedule/20962",
+        "standings_url": "https://stats.swehockey.se/ScheduleAndResults/Standings/20962",
+        "scoring_url": "https://stats.swehockey.se/Players/Statistics/ScoringLeaders/20962",
+    },
+]
 
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
@@ -31,14 +41,15 @@ RSS_FEEDS = [
 PROFILE_CLUBS = [
     "skellefteå", "frölunda", "färjestad", "luleå", "brynäs",
     "djurgården", "hv71", "leksand", "rögl", "växjö", "linköping",
-    "malmö", "timrå", "örebro", "björklöven"
+    "malmö", "timrå", "örebro", "björklöven", "modo", "aik",
+    "södertälje", "kalmar", "karlskoga", "mora", "oskarshamn", "västerås"
 ]
 
 INTERESTING_KEYWORDS = [
     "comeback", "tillbaka", "skada", "skadad", "avstängd", "nyförvärv",
     "värvar", "kedja", "målvakt", "powerplay", "boxplay", "svit",
     "förlustsvit", "vinstsvit", "press", "krav", "säger", "utspel",
-    "tränare", "lämnar", "sparkas", "kapten", "måltorka", "petad", "form"
+    "tränare", "lämnar", "sparkas", "kapten", "måltorka", "petad", "form", "derby"
 ]
 
 
@@ -61,14 +72,22 @@ def short_team_name(team_name):
     if not team_name:
         return ""
     low = team_name.lower()
-    if "djurgården" in low:
-        return "Djurgården"
-    if "björklöven" in low:
-        return "Björklöven"
-    if "skellefteå" in low:
-        return "Skellefteå AIK"
+    special = {
+        "djurgården": "Djurgården",
+        "björklöven": "Björklöven",
+        "skellefteå": "Skellefteå AIK",
+        "modo": "MoDo",
+        "södertälje": "Södertälje",
+        "oskarshamn": "Oskarshamn",
+        "karlskoga": "BIK Karlskoga",
+        "nybro": "Nybro",
+        "visby": "Visby/Roma",
+    }
+    for k, v in special.items():
+        if k in low:
+            return v
     cleaned = re.sub(
-        r"\b(if|hc|ik|sk|hk|hf|bk|hockey)\b",
+        r"\b(if|hc|ik|sk|hk|hf|bk|vikings|lakers|hockey)\b",
         "",
         team_name,
         flags=re.I,
@@ -99,8 +118,8 @@ def load_seen_matches():
 
 def save_seen_matches(state):
     payload = {
-        "matches": state["matches"][-300:],
-        "rounds_posted": state.get("rounds_posted", [])[-60:],
+        "matches": state["matches"][-400:],
+        "rounds_posted": state.get("rounds_posted", [])[-120:],
         "updated": today_str(),
     }
     with open(SEEN_MATCHES_FILE, "w", encoding="utf-8") as f:
@@ -137,7 +156,7 @@ def team_search_terms(team_name):
     if not cleaned:
         return [team_name.lower()]
     terms = {cleaned}
-    parts = [p for p in re.split(r"[\s/]+", cleaned) if len(p) >= 4 or p == "aik"]
+    parts = [p for p in re.split(r"[\s/]+", cleaned) if len(p) >= 4 or p in ("aik", "modo")]
     terms.update(parts)
     return list(terms)
 
@@ -149,13 +168,14 @@ def text_mentions_team(text, team_name):
     return False
 
 
-def fetch_shl_matches():
+def fetch_league_matches(league_cfg):
     matches = []
-    now_str = now_stockholm().strftime("%Y-%m-%d %H:%M")
+    now_dt = now_stockholm()
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M")
     headers = {"User-Agent": "Mozilla/5.0"}
 
     try:
-        r = requests.get(SHL_SCHEDULE_URL, headers=headers, timeout=20)
+        r = requests.get(league_cfg["schedule_url"], headers=headers, timeout=20)
         r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
 
@@ -208,14 +228,14 @@ def fetch_shl_matches():
                 continue
 
             key = hashlib.md5(
-                f"{LEAGUE_NAME}|{home}|{away}|{sort_dt}".lower().encode("utf-8")
+                f"{league_cfg['name']}|{home}|{away}|{sort_dt}".lower().encode("utf-8")
             ).hexdigest()
 
             if key not in seen_keys:
                 seen_keys.add(key)
                 matches.append({
                     "key": key,
-                    "league": LEAGUE_NAME,
+                    "league": league_cfg["name"],
                     "home": home,
                     "away": away,
                     "match_date": current_date,
@@ -224,19 +244,19 @@ def fetch_shl_matches():
                 })
 
         matches.sort(key=lambda m: m["sort_dt"])
-        print(f"Hämtade {len(matches)} kommande SHL-matcher från {SHL_SCHEDULE_URL}.")
+        print(f"Hämtade {len(matches)} kommande matcher för {league_cfg['name']}.")
     except Exception as exc:
-        print(f"Kunde inte hämta SHL-matcher: {exc}")
+        print(f"Kunde inte hämta matcher för {league_cfg['name']}: {exc}")
 
     return matches
 
 
-def fetch_team_standings():
+def fetch_team_standings(standings_url):
     stats_by_row = []
     headers = {"User-Agent": "Mozilla/5.0"}
 
     try:
-        r = requests.get(SHL_STANDINGS_URL, headers=headers, timeout=20)
+        r = requests.get(standings_url, headers=headers, timeout=20)
         r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
 
@@ -281,7 +301,7 @@ def fetch_team_standings():
                     "goals": goals_val,
                 })
     except Exception as exc:
-        print(f"Kunde inte hämta SHL-tabell: {exc}")
+        print(f"Kunde inte hämta tabell från {standings_url}: {exc}")
 
     return stats_by_row
 
@@ -301,21 +321,15 @@ def get_team_stat_obj(team_name, standings_rows):
                 "goals": row["goals"],
                 "summary": ", ".join(parts),
             }
-    return {
-        "found": False,
-        "rank": None,
-        "pts": None,
-        "goals": "",
-        "summary": "",
-    }
+    return {"found": False, "rank": None, "pts": None, "goals": "", "summary": ""}
 
 
-def fetch_scoring_leaders():
+def fetch_scoring_leaders(scoring_url):
     players = []
     headers = {"User-Agent": "Mozilla/5.0"}
 
     try:
-        r = requests.get(SHL_SCORING_URL, headers=headers, timeout=20)
+        r = requests.get(scoring_url, headers=headers, timeout=20)
         r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
 
@@ -337,7 +351,7 @@ def fetch_scoring_leaders():
                     "tp": nums[3],
                 })
     except Exception as exc:
-        print(f"Kunde inte hämta poängliga: {exc}")
+        print(f"Kunde inte hämta poängliga från {scoring_url}: {exc}")
 
     return players
 
@@ -402,11 +416,7 @@ def find_matching_quotes(home, away, articles):
 
     matched.sort(key=lambda a: (-a["kw_hits"], -len(a["summary"])))
     return [
-        {
-            "source": a["source"],
-            "title": a["title"],
-            "summary": a["summary"],
-        }
+        {"source": a["source"], "title": a["title"], "summary": a["summary"]}
         for a in matched[:3]
     ]
 
@@ -464,6 +474,7 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
     away_short = short_team_name(match["away"])
     home_gen = genitive_team(home_short)
     away_gen = genitive_team(away_short)
+    league = match["league"]
 
     h_rank = home_stat_obj.get("rank")
     a_rank = away_stat_obj.get("rank")
@@ -471,29 +482,25 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
     if h_rank is not None and a_rank is not None:
         if h_rank <= 6 and a_rank <= 6:
             p1 = (
-                f"Det är ett tungt toppmöte i SHL när trean {home_short}"
-                if h_rank == 3 else
-                f"Det är ett tungt toppmöte i SHL när {home_short} på plats {h_rank}"
-            )
-            p1 += (
-                f" tar emot {away_short} på plats {a_rank}. Med båda lagen med i den absoluta "
+                f"Det är ett tungt toppmöte i {league} när {home_short} på plats {h_rank} "
+                f"tar emot {away_short} på plats {a_rank}. Med båda lagen med i den absoluta "
                 f"toppstriden handlar den här kvällen om att visa styrka mot en direkt konkurrent "
                 f"och inte bjuda på några gratis omställningar i mittzon."
             )
         elif h_rank >= 11 and a_rank >= 11:
             p1 = (
                 f"{home_short} ligger på plats {h_rank} och {away_short} på plats {a_rank}, "
-                f"vilket gör det här till en viktig streckmatch på den nedre halvan av SHL. "
+                f"vilket gör det här till en viktig streckmatch på den nedre halvan av {league}. "
                 f"När marginalerna nere runt kvalstrecket är så här små väger varje poäng tungt."
             )
         else:
             p1 = (
                 f"{home_short} går in i omgången på plats {h_rank} medan {away_short} ligger på "
-                f"plats {a_rank} i SHL. Skillnaden i tabellen sätter en tydlig ram för matchen: "
+                f"plats {a_rank} i {league}. Skillnaden i tabellen sätter en tydlig ram för matchen: "
                 f"det lag som sätter standarden i första bytena får ett rejält grepp om matchbilden."
             )
     else:
-        p1 = f"{home_short} tar emot {away_short} i SHL med viktiga poäng på spel."
+        p1 = f"{home_short} tar emot {away_short} i {league} med viktiga poäng på spel."
 
     if quotes:
         sec_title = "**Snack & truppläge**"
@@ -521,7 +528,7 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
     )
 
     return "\n".join([
-        f"**Omgångens match: {home_short} – {away_short} ({match['start_time']})** 🏒",
+        f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒",
         "",
         "**Läget i tabellen**",
         p1,
@@ -545,6 +552,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
 
     home_short = short_team_name(match["home"])
     away_short = short_team_name(match["away"])
+    league = match["league"]
 
     quotes_block = (
         "\n".join(f"- ({q['source']}) {q['title']}: {q['summary']}" for q in quotes)
@@ -562,16 +570,18 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     )
 
     prompt = (
-        "Skriv en välskriven, skarp inför-matchen-krönika på svenska (cirka 260–310 ord) för en hockeychatt på Discord. "
-        "Skriv med inspiration av en riktig svensk hockeyexpert som Sanny Lindström: taktisk blick för spelet mellan linjerna "
-        "(centrallinjen, ingångar i zon, målvaktsspel, powerplay och truppläge), bra flyt och auktoritet – helt utan klyschor. "
+        f"Skriv en välskriven, skarp inför-matchen-krönika på svenska (cirka 260–310 ord) inför en match i {league} "
+        "för en hockeychatt på Discord. Skriv med inspiration av en svensk hockeyexpert som Sanny Lindström: "
+        "taktisk blick för spelet mellan linjerna (centrallinjen, ingångar i zon, målvaktsspel, powerplay och truppläge), "
+        "bra flyt och auktoritet – helt utan klyschor.\n"
         "REGLER:\n"
         "1. Skriv ALDRIG ut antal matcher i parenteser och hitta aldrig på poäng.\n"
         "2. Anpassa tonen efter tabellplaceringarna (toppmöte om båda är topp 6, streckmatch om båda är plats 11–14).\n"
         "3. Använd korrekt svensk genitiv (t.ex. 'Skellefteå AIK:s', inte 'Skellefteå AIKs').\n"
-        "4. Börja med en fetstilt rubrik (`**...**`) följt av exakt dessa 3 delrubriker i fetstil: "
-        f"**Läget i tabellen**, {second_heading} och **Matchen i matchen**.\n"
+        f"4. Börja med en fetstilt rubrik (`**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒`) "
+        f"följt av exakt dessa 3 delrubriker i fetstil: **Läget i tabellen**, {second_heading} och **Matchen i matchen**.\n"
         "5. Inga länkar och max 1–2 sparsamma emojis.\n\n"
+        f"Liga: {league}\n"
         f"Match: {home_short} mot {away_short} ({match['start_time']})\n"
         f"Tabell {home_short}: {home_stat_obj['summary'] or 'okänd'}\n"
         f"Tabell {away_short}: {away_stat_obj['summary'] or 'okänd'}\n"
@@ -619,49 +629,71 @@ def post_to_channel(content):
     r.raise_for_status()
 
 
+def hours_until_match(start_time_str):
+    naive_dt = datetime.strptime(start_time_str, "%Y-%m-%d %H:%M")
+    match_dt = naive_dt.replace(tzinfo=STOCKHOLM_TZ)
+    return (match_dt - now_stockholm()).total_seconds() / 3600.0
+
+
 def run():
     state = load_seen_matches()
     seen_set = set(state["matches"])
     rounds_posted_set = set(state.get("rounds_posted", []))
-
-    matches = fetch_shl_matches()
-    unseen = [m for m in matches if m["key"] not in seen_set]
-    if not unseen:
-        print("Ingen ny SHL-match att posta just nu.")
-        return
-
-    nearest_date = unseen[0]["match_date"]
-    if nearest_date in rounds_posted_set:
-        print(f"Match för SHL-omgången {nearest_date} är redan postad.")
-        return
-
-    round_candidates = [m for m in unseen if m["match_date"] == nearest_date]
     articles = load_recent_articles()
-    standings_rows = fetch_team_standings()
-    scoring_players = fetch_scoring_leaders()
 
-    ranked = sorted(
-        round_candidates,
-        key=lambda m: (-score_interesting_match(m, articles), m["sort_dt"]),
-    )
-    best_match = ranked[0]
+    for league_cfg in LEAGUES:
+        league_name = league_cfg["name"]
+        matches = fetch_league_matches(league_cfg)
+        unseen = [m for m in matches if m["key"] not in seen_set]
+        if not unseen:
+            print(f"[{league_name}] Ingen ny match att posta.")
+            continue
 
-    home_stat_obj = get_team_stat_obj(best_match["home"], standings_rows)
-    away_stat_obj = get_team_stat_obj(best_match["away"], standings_rows)
-    home_leaders = find_team_top_players(best_match["home"], scoring_players, limit=2)
-    away_leaders = find_team_top_players(best_match["away"], scoring_players, limit=2)
+        nearest_date = unseen[0]["match_date"]
+        round_token = f"{league_name}|{nearest_date}"
+        if round_token in rounds_posted_set:
+            print(f"[{league_name}] Omgången {nearest_date} är redan postad.")
+            continue
 
-    quotes = find_matching_quotes(best_match["home"], best_match["away"], articles)
+        round_candidates = [m for m in unseen if m["match_date"] == nearest_date]
+        ranked = sorted(
+            round_candidates,
+            key=lambda m: (-score_interesting_match(m, articles), m["sort_dt"]),
+        )
+        best_match = ranked[0]
 
-    msg = generate_match_reflection(
-        best_match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders
-    )
-    post_to_channel(msg)
+        hrs_left = hours_until_match(best_match["start_time"])
+        if hrs_left > 4.5:
+            print(
+                f"[{league_name}] Nästa match är {best_match['home']} – {best_match['away']} "
+                f"({best_match['start_time']}), {hrs_left:.1f}h kvar – väntar till ~4h innan."
+            )
+            continue
 
-    state["matches"].append(best_match["key"])
-    state["rounds_posted"].append(nearest_date)
-    save_seen_matches(state)
-    print(f"Postade omgångens SHL-match ({best_match['start_time']}): {best_match['home']} mot {best_match['away']}")
+        standings_rows = fetch_team_standings(league_cfg["standings_url"])
+        scoring_players = fetch_scoring_leaders(league_cfg["scoring_url"])
+
+        home_stat_obj = get_team_stat_obj(best_match["home"], standings_rows)
+        away_stat_obj = get_team_stat_obj(best_match["away"], standings_rows)
+        home_leaders = find_team_top_players(best_match["home"], scoring_players, limit=2)
+        away_leaders = find_team_top_players(best_match["away"], scoring_players, limit=2)
+
+        quotes = find_matching_quotes(best_match["home"], best_match["away"], articles)
+
+        msg = generate_match_reflection(
+            best_match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders
+        )
+        post_to_channel(msg)
+
+        state["matches"].append(best_match["key"])
+        state["rounds_posted"].append(round_token)
+        seen_set.add(best_match["key"])
+        rounds_posted_set.add(round_token)
+        save_seen_matches(state)
+        print(
+            f"[{league_name}] Postade omgångens match ({best_match['start_time']}): "
+            f"{best_match['home']} mot {best_match['away']}"
+        )
 
 
 if __name__ == "__main__":
