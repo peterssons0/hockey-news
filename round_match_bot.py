@@ -108,7 +108,6 @@ def fetch_shl_matches():
                     current_date = d_m.group(1)
                 continue
 
-            # el.name == "tr"
             row_text = clean_text(el.get_text(" ", strip=True))
             d_m = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", row_text)
             if d_m:
@@ -177,7 +176,7 @@ def load_recent_articles():
             feed = feedparser.parse(feed_info["url"])
         except Exception:
             continue
-        for entry in feed.entries[:35]:
+        for entry in feed.entries[:45]:
             title = clean_text(entry.get("title", ""))
             summary = clean_text(entry.get("summary", ""))
             if title or summary:
@@ -216,8 +215,8 @@ def find_matching_quotes(home, away, articles):
     for art in articles:
         text = art["combined_l"]
         if article_mentions_team(text, home) or article_mentions_team(text, away):
-            quotes.append(f"[{art['source']}] {art['title']}: {art['summary']}")
-            if len(quotes) >= 3:
+            quotes.append(f"- ({art['source']}) {art['title']}: {art['summary']}")
+            if len(quotes) >= 5:
                 break
     return quotes
 
@@ -235,17 +234,25 @@ def score_interesting_match(match, articles):
 
 
 def build_fallback_text(match, quotes):
-    top_line = f"{match['home']} tar emot {match['away']} i SHL ({match['start_time']}). 🏒"
+    lines = [
+        f"### Omgångens match: {match['home']} – {match['away']} ({match['start_time']}) 🏒",
+        "",
+        "**Läget inför nedsläpp**",
+        f"{match['home']} tar emot {match['away']} i SHL, och det här är en fajt som sticker ut direkt i spelschemat.",
+    ]
     if quotes:
-        first_quote = quotes[0].split("]: ", 1)[-1]
-        return (
-            f"{top_line} Inför nedsläpp snackas det bland annat om detta: {first_quote} "
-            f"Räkna med bra tryck direkt från första tekning."
-        )
-    return (
-        f"{top_line} En spännande omgångsmatch där tempot i mittzon och spelet i numerärt "
-        f"överläge lär fälla avgörandet."
-    )
+        clean_quote = re.sub(r"^-\s*\([^)]+\)\s*", "", quotes[0]).strip()
+        lines.extend([
+            "",
+            "**Snacket i kulisserna**",
+            f"{clean_quote}",
+        ])
+    lines.extend([
+        "",
+        "**Vad avgör på isen?**",
+        "Disciplinen i egen zon, tempot genom mittzon och vilket lag som får träff i powerplay när matchen står och väger.",
+    ])
+    return "\n".join(lines)
 
 
 def generate_match_reflection(match, quotes):
@@ -258,33 +265,35 @@ def generate_match_reflection(match, quotes):
     quotes_block = (
         "\n".join(quotes)
         if quotes
-        else "Inga specifika artiklar eller citat för dessa lag hittades i RSS-flödena."
+        else "Inga specifika nyheter eller citat för dessa lag hittades i RSS-flödena."
     )
 
     prompt = (
-        "Skriv en skarp, levande och engagerande inför-matchen-analys på svenska för en hockeychatt på Discord. "
-        "Skriv utan rubrik och utan länk i 5–7 meningar uppdelat på 1–2 korta stycken med naturlig snacketon och glimt i ögat. "
-        "Använd 1–2 sparsamma, passande emojis (inte överdrivet). "
-        "Använd EXAKT liga SHL och EXAKT lagen i matchen nedan – byt aldrig liga eller motståndare. "
-        "Håll dig strikt till fakta och citat som faktiskt finns i underlaget nedan; hitta inte på resultat, skador, övergångar eller andra matcher.\n\n"
+        "Skriv en fyllig, vass och underhållande inför-matchen-analys på svenska för en hockeychatt på Discord. "
+        "Använd Markdown med en huvudrubrik (`### ...`) överst med lagnamn och matchtid, samt 2–3 korta, tydliga delrubriker i fetstil "
+        "(till exempel **Läget & snacket inför**, **Nycklarna på isen**, **Håll extra koll på / Kuriosa**). "
+        "Skriv med skön hockeyjargong, glimt i ögat och konkreta detaljer – undvik platta klyschor. "
+        "Använd 2–3 sparsamma, passande emojis (inte överdrivet) och lägg INTE in några webbadresser/länkar. "
+        "Väv in rolig info, citat, skadelägen eller snackisar som faktiskt finns i underlaget nedan. "
+        "Använd EXAKT liga SHL och EXAKT lagen i matchen nedan, och hitta aldrig på fakta, resultat eller citat som inte har stöd i underlaget.\n\n"
         f"Liga: {match['league']}\n"
         f"Match: {match['home']} mot {match['away']}\n"
         f"Tid: {match['start_time']}\n\n"
-        f"Aktuellt underlag från flöden:\n{quotes_block}"
+        f"Aktuellt nyhets- och intervjuunderlag:\n{quotes_block}"
     )
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+        f"gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
     )
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
-    retry_delays = [2, 4]
+    retry_delays = [2, 5]
 
     for attempt, delay in enumerate([0] + retry_delays):
         if delay:
             time.sleep(delay)
         try:
-            r = requests.post(url, json=payload, timeout=20)
+            r = requests.post(url, json=payload, timeout=25)
             if r.status_code in (429, 503):
                 print(f"Gemini HTTP {r.status_code} (försök {attempt + 1})")
                 continue
@@ -293,7 +302,6 @@ def generate_match_reflection(match, quotes):
                 return fallback
             data = r.json()
             text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-            text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
             text = re.sub(r"https?://\S+", "", text).strip()
             return text
         except Exception as exc:
