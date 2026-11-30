@@ -26,8 +26,9 @@ RSS_FEEDS = [
     {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/"},
 ]
 
-PRIORITY_TEAMS = [
-    "Skellefteå AIK", "Djurgården", "Frölunda", "Färjestad", "Luleå", "Brynäs", "AIK"
+BIG_CLUB_KEYWORDS = [
+    "skellefteå", "frölunda", "färjestad", "luleå", "brynäs",
+    "djurgården", "aik", "hv71", "leksand", "rögl", "växjö", "linköping"
 ]
 
 
@@ -73,23 +74,30 @@ def split_game_teams(game_str):
     return None, None
 
 
+def extract_date_part(date_str):
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", date_str or "")
+    return m.group(1) if m else ""
+
+
+def build_sort_dt(date_str, time_str):
+    date_part = extract_date_part(date_str)
+    if not date_part:
+        return "9999-12-31 23:59"
+    t_match = re.search(r"(\d{1,2}):(\d{2})", time_str or "")
+    if t_match:
+        hh = int(t_match.group(1))
+        mm = int(t_match.group(2))
+        return f"{date_part} {hh:02d}:{mm:02d}"
+    return f"{date_part} 23:59"
+
+
 def is_upcoming_match(date_str, result_str):
     if re.search(r"\d+\s*-\s*\d+", result_str or ""):
         return False
-    m = re.match(r"^(\d{4}-\d{2}-\d{2})$", (date_str or "").strip())
-    if m:
-        return m.group(1) >= today_str()
+    date_part = extract_date_part(date_str)
+    if date_part:
+        return date_part >= today_str()
     return True
-
-
-def parse_start_sort_key(start_time):
-    m = re.search(r"(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}):(\d{2}))?", start_time or "")
-    if m:
-        date_part = m.group(1)
-        hh = int(m.group(2)) if m.group(2) else 23
-        mm = int(m.group(3)) if m.group(3) else 59
-        return f"{date_part} {hh:02d}:{mm:02d}"
-    return "9999-12-31 23:59"
 
 
 def fetch_matches():
@@ -115,8 +123,9 @@ def fetch_matches():
                 result_val = ""
 
                 for c in cells:
-                    if re.match(r"^\d{4}-\d{2}-\d{2}$", c) and not date_val:
-                        date_val = c
+                    d_m = re.search(r"\b\d{4}-\d{2}-\d{2}\b", c)
+                    if d_m and not date_val:
+                        date_val = d_m.group(0)
                     elif re.match(r"^\d{1,2}:\d{2}$", c) and not time_val:
                         time_val = c
                     elif not game_val and (" - " in c or " – " in c or " vs " in c) and not re.match(r"^\d+\s*-\s*\d+", c):
@@ -133,15 +142,19 @@ def fetch_matches():
                 if not home or not away:
                     continue
 
-                start_time = f"{date_val} {time_val}".strip()
-                key = hashlib.md5(f"{item['league']}|{home}|{away}|{start_time}".lower().encode("utf-8")).hexdigest()
+                match_date = extract_date_part(date_val)
+                start_time = f"{match_date} {time_val}".strip() if match_date else time_val
+                sort_dt = build_sort_dt(date_val, time_val)
+                key = hashlib.md5(f"{item['league']}|{home}|{away}|{sort_dt}".lower().encode("utf-8")).hexdigest()
 
                 matches.append({
                     "key": key,
                     "league": item["league"],
                     "home": home,
                     "away": away,
+                    "match_date": match_date,
                     "start_time": start_time,
+                    "sort_dt": sort_dt,
                     "url": url,
                 })
                 found_count += 1
@@ -153,60 +166,101 @@ def fetch_matches():
     return matches
 
 
-def fetch_matching_quotes(home, away):
-    home_l = home.lower()
-    away_l = away.lower()
-    quotes = []
-
+def load_recent_articles():
+    articles = []
     for feed_info in RSS_FEEDS:
         try:
             feed = feedparser.parse(feed_info["url"])
         except Exception:
             continue
-        for entry in feed.entries[:25]:
+        for entry in feed.entries[:35]:
             title = clean_text(entry.get("title", ""))
             summary = clean_text(entry.get("summary", ""))
-            combined = f"{title} {summary}".lower()
-            if home_l in combined or away_l in combined:
-                if any(k in combined for k in ["tränare", "intervju", "säger", "inför", "besked", "skada", "läget"]):
-                    quotes.append(f"[{feed_info['source']}] {title}: {summary}")
-                    if len(quotes) >= 3:
-                        return quotes
+            if title or summary:
+                articles.append({
+                    "source": feed_info["source"],
+                    "title": title,
+                    "summary": summary,
+                    "combined_l": f"{title} {summary}".lower(),
+                })
+    return articles
+
+
+def team_short_tokens(team_name):
+    cleaned = re.sub(r"\b(hc|if|ik|sk|hk|hf|bk|vikings|lakers)\b", "", team_name.lower())
+    cleaned = re.sub(r"\baik\b", "aik", cleaned)
+    parts = [p.strip() for p in re.split(r"[\s/]+", cleaned) if len(p.strip()) >= 3 or p.strip() == "aik"]
+    return parts or [team_name.lower()]
+
+
+def find_matching_quotes(home, away, articles):
+    home_tokens = team_short_tokens(home)
+    away_tokens = team_short_tokens(away)
+    quotes = []
+
+    for art in articles:
+        text = art["combined_l"]
+        hit_home = any(tok in text for tok in home_tokens)
+        hit_away = any(tok in text for tok in away_tokens)
+        if hit_home or hit_away:
+            quotes.append(f"[{art['source']}] {art['title']}: {art['summary']}")
+            if len(quotes) >= 4:
+                break
     return quotes
 
 
-def score_match(match):
-    text = f"{match['home']} {match['away']} {match['league']}".lower()
-    score = 1
-    for team in PRIORITY_TEAMS:
-        if team.lower() in text:
-            score += 3
-    return score
+def score_interesting_match(match, articles):
+    home_tokens = team_short_tokens(match["home"])
+    away_tokens = team_short_tokens(match["away"])
+
+    home_hits = sum(1 for a in articles if any(t in a["combined_l"] for t in home_tokens))
+    away_hits = sum(1 for a in articles if any(t in a["combined_l"] for t in away_tokens))
+    buzz_score = min(home_hits, 4) + min(away_hits, 4)
+
+    both_active = 3 if (home_hits > 0 and away_hits > 0) else 0
+    big_club_hits = sum(
+        1 for kw in BIG_CLUB_KEYWORDS
+        if kw in match["home"].lower() or kw in match["away"].lower()
+    )
+    league_bonus = 2 if match["league"] == "SHL" else 1
+
+    return buzz_score + both_active + big_club_hits + league_bonus
+
+
+def build_fallback_text(match, quotes):
+    when = match["start_time"] or match["match_date"] or "kommande omgång"
+    top_line = f"{match['home']} tar emot {match['away']} i {match['league']} ({when})."
+    if quotes:
+        first_quote = quotes[0].split("]: ", 1)[-1]
+        return (
+            f"{top_line} Det finns gott om snack kring matchen – bland annat lyfts: {first_quote} "
+            f"Räkna med högt tempo från start när lagen kliver ut på isen."
+        )
+    return (
+        f"{top_line} Två lag som behöver sätta matchplanen direkt från nedsläpp, där special teams "
+        f"och kampen om mittzonen kan avgöra hur jämnt det blir över sextio minuter."
+    )
 
 
 def generate_match_reflection(match, quotes):
-    base_line = f"{match['home']} mot {match['away']}"
-    if match["start_time"]:
-        base_line += f" ({match['start_time']})"
-    fallback = f"{base_line} – det här är en match där det första målet och disciplinen i egen zon lär sätta tonen."
-    if match["url"]:
-        fallback = f"{fallback}\n{match['url']}"
+    fallback_body = build_fallback_text(match, quotes)
+    fallback = f"{fallback_body}\n{match['url']}" if match["url"] else fallback_body
 
     if not GEMINI_API_KEY:
         print("Varning: GEMINI_API_KEY saknas, använder fallback.")
         return fallback
 
-    quotes_block = "\n".join(quotes) if quotes else "Inga aktuella tränar- eller spelarintervjuer hittades i flödena."
+    quotes_block = "\n".join(quotes) if quotes else "Inga specifika försnackscitat eller artiklar hittades i RSS-flödena."
 
     prompt = (
-        "Skriv en utvecklad, skarp och lättläst inför-matchen-analys och reflektion på svenska för en hockeychatt på Discord. "
+        "Skriv en skarp, levande och engagerande inför-matchen-analys på svenska för en hockeychatt på Discord. "
         "Skriv utan rubrik och utan länk i 5–7 meningar uppdelat på 1–2 korta stycken med naturlig snacketon och glimt i ögat. "
-        "Lyft vad som står på spel, nyckelfaktorer på isen och väv in eventuella uttalanden från tränare eller spelare om det finns i underlaget nedan. "
-        "Avsluta inte med någon tjatig standardfras. Hitta inte på fakta eller citat som inte finns i underlaget.\n\n"
+        "Förklara varför just den här matchen sticker ut i omgången, vad som står på spel och vilka matchbilder/nycklar som avgör. "
+        "Väv bara in fakta eller citat som faktiskt finns i underlaget nedan – hitta inte på något.\n\n"
         f"Liga: {match['league']}\n"
         f"Match: {match['home']} vs {match['away']}\n"
         f"Tid: {match['start_time'] or 'Ej angiven'}\n\n"
-        f"Försnack / intervjuer från flöden:\n{quotes_block}"
+        f"Aktuellt underlag från flöden:\n{quotes_block}"
     )
 
     url = (
@@ -214,7 +268,7 @@ def generate_match_reflection(match, quotes):
         f"gemini-3.8-flash:generateContent?key={GEMINI_API_KEY}"
     )
     payload = {"contents": [{"parts": [{"text": prompt}]}]}
-    retry_delays = [2, 5]
+    retry_delays = [3, 7, 15]
 
     for attempt, delay in enumerate([0] + retry_delays):
         if delay:
@@ -252,26 +306,32 @@ def run():
     seen_set = set(state["matches"])
     matches = fetch_matches()
 
-    candidates = []
-    for m in matches:
-        if m["key"] in seen_set:
-            continue
-        candidates.append((score_match(m), m))
-
-    if not candidates:
+    unseen = [m for m in matches if m["key"] not in seen_set]
+    if not unseen:
         print("Ingen ny match att posta för omgången just nu.")
         return
 
-    candidates.sort(key=lambda item: (-item[0], parse_start_sort_key(item[1]["start_time"])))
-    _, best_match = candidates[0]
+    dated = [m["match_date"] for m in unseen if m.get("match_date")]
+    if dated:
+        next_round_date = min(dated)
+        round_candidates = [m for m in unseen if m.get("match_date") == next_round_date]
+    else:
+        round_candidates = unseen
 
-    quotes = fetch_matching_quotes(best_match["home"], best_match["away"])
+    articles = load_recent_articles()
+    ranked = sorted(
+        round_candidates,
+        key=lambda m: (-score_interesting_match(m, articles), m["sort_dt"]),
+    )
+    best_match = ranked[0]
+
+    quotes = find_matching_quotes(best_match["home"], best_match["away"], articles)
     msg = generate_match_reflection(best_match, quotes)
     post_to_channel(msg)
 
     state["matches"].append(best_match["key"])
     save_seen_matches(state)
-    print(f"Postade omgångens match: {best_match['home']} vs {best_match['away']}")
+    print(f"Postade mest intressanta match i nästa omgång ({best_match['match_date']}): {best_match['home']} vs {best_match['away']}")
 
 
 if __name__ == "__main__":
