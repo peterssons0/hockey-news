@@ -153,7 +153,11 @@ def fetch_from_scraper_module(matches, now_str):
     if not callable(get_games):
         return False
 
-    df = get_games(SHL_SEASON_ID)
+    try:
+        df = get_games([SHL_SEASON_ID])
+    except TypeError:
+        df = get_games(SHL_SEASON_ID)
+
     if callable(clean_games):
         try:
             df = clean_games(df)
@@ -221,8 +225,13 @@ def fetch_shl_matches():
     matches = []
     now_str = now_stockholm().strftime("%Y-%m-%d %H:%M")
 
+    used_scraper = False
     try:
         used_scraper = fetch_from_scraper_module(matches, now_str)
+    except Exception as exc:
+        print(f"swehockey-scraper föll tillbaka till direkt hämtning: {exc}")
+
+    try:
         if not used_scraper:
             fetch_from_swehockey_html(matches, now_str)
 
