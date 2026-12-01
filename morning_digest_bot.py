@@ -18,13 +18,18 @@ RSS_FEEDS = [
     {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/"},
 ]
 
-ALL_CLUBS = [
+SHL_CLUBS = [
     "Skellefteå", "Luleå", "Frölunda", "Färjestad", "Brynäs", "Björklöven",
     "HV71", "Linköping", "Malmö", "Rögle", "Timrå", "Växjö", "Örebro", "Djurgården",
+]
+
+HA_CLUBS = [
     "Leksand", "MoDo", "AIK", "Södertälje", "Karlskoga", "Mora",
     "Västerås", "Nybro", "Kalmar", "Almtuna", "Östersund", "Oskarshamn",
     "Vimmerby", "Visby/Roma",
 ]
+
+ALL_CLUBS = SHL_CLUBS + HA_CLUBS
 
 HARD_EXCLUDE = [
     "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl", "u18",
@@ -35,6 +40,10 @@ SWEDISH_MONTHS = {
     5: "maj", 6: "juni", 7: "juli", 8: "augusti",
     9: "september", 10: "oktober", 11: "november", 12: "december",
 }
+
+SWEDISH_WEEKDAYS = [
+    "måndag", "tisdag", "onsdag", "torsdag", "fredag", "lördag", "söndag"
+]
 
 
 def now_stockholm():
@@ -118,30 +127,45 @@ def generate_morning_digest(articles, target_date):
         print("Varning: GROQ_API_KEY saknas!")
         return None
 
-    # Skicka upp till 25 artiklar från gårdagen till AI:n
     pool = articles[:25]
     articles_block = "\n\n".join(
         f"[{i}] ({a['source']}) {a['title']}\nIngress: {a['summary']}"
         for i, a in enumerate(pool)
     )
 
+    today_dt = now_stockholm()
+    weekday_name = SWEDISH_WEEKDAYS[today_dt.weekday()]
     date_label = f"{target_date.day} {SWEDISH_MONTHS[target_date.month]}"
 
+    shl_str = ", ".join(SHL_CLUBS)
+    ha_str = ", ".join(HA_CLUBS)
+
     prompt = f"""Du är redaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan (säsongen 2026/2027).
-Det är morgon och du ska skriva en snygg, lättläst morgonsammanfattning ("Gårdagens viktigaste hockeynyheter" för {date_label}).
+Det är {weekday_name} morgon och du ska skriva en luftig, koncis och skarp morgonbriefing över gårdagens viktigaste hockeynyheter ({date_label}).
+
+AKTUELL SERIEINDELNING 2026/2027 (FÖLJ DENNA STRIKT):
+- SHL-lag (14 st): {shl_str}
+- HockeyAllsvenskan-lag (14 st): {ha_str}
+(Observera särskilt att Björklöven spelar i SHL, medan Leksand och MoDo spelar i HockeyAllsvenskan.)
 
 UPPGIFT:
-1. Gå igenom alla gårdagens artiklar nedan.
-2. Välj ut de **3 till 5 viktigaste och mest snackade händelserna** inom SHL och HockeyAllsvenskan (t.ex. tunga matchresultat/vändningar, skadebesked, avstängningar, het tränar-/spelardebatt, krismöten eller stora övergångar).
-3. Ratta bort kändisskvaller, relationsnyheter och tunna klickbeten.
-4. Skriv sammanfattningen på rappt, initierat och trevligt sportspråk på svenska:
-   - Börja med en kort, pigg morgonhälsning på 1 mening (t.ex. "God morgon! Här är det viktigaste du behöver ha koll på från gårdagens hockey-Sverige:").
-   - Lista sedan de 3–5 utvalda nyheterna som snygga punktlistor med **fetstilt nyckelord/rubrik** i början av varje punkt följt av 1–2 korta meningar som förklarar vad som hänt och varför det spelar roll.
-   - Avsluta med 1 kort sammanfattande kommentar inför dagen.
-   - Hitta inte på några siffror, resultat eller citat som inte står i underlaget. Inga länkar i texten.
+1. Välj ut de **3 till 4 viktigaste händelserna** från gårdagen (t.ex. tunga matchresultat, skadebesked, avstängningar, het tränar-/spelardebatt, krismöten eller stora övergångar).
+2. Ratta bort kändisskvaller, relationsnyheter och tunna klickbeten.
+3. Formatera texten så den är extremt lättläst i Discord (både dator och mobil):
+   - Ingen lång hälsningsfras i början – gå rakt på punkterna.
+   - Separera varje nyhet med en **tomrad** (`\\n\\n`) så att det blir luftigt.
+   - Varje punkt ska följa exakt detta mönster:
+     `• **Kort kärnfull rubrik (Liga)** – 1–2 korta, rappa meningar med det viktigaste.`
+     (Exempel: `• **Skadesmäll i Skellefteå (SHL)** – Sex spelare missar matchen och Pontus Johansson blir borta resten av året.`)
+   - Avsluta efter en tomrad med max 1 kort, naturlig rad anpassad för att det är {weekday_name} idag (skriv aldrig "i helgen" mitt i veckan).
+
+STRIKTA FAKTARELGER:
+- Placera ALDRIG ett lag i fel liga – utgå uteslutande från serielistorna ovan.
+- Gissa ALDRIG en spelares position (t.ex. "målvakten", "försvararen", "forwarden") om positionen inte står bokstavligen i underlaget – skriv bara spelarens namn.
+- Använd idiomatisk svenska utan konstiga ordval (som "förband") och utan länkar.
 
 Svara ENDAST med giltig JSON i exakt detta format:
-{{"should_post": true, "digest_text": "Din färdigformaterade morgonsammanfattning här..."}}
+{{"should_post": true, "digest_text": "• **Rubrik 1 (SHL)** – Text...\\n\\n• **Rubrik 2 (HockeyAllsvenskan)** – Text..."}}
 eller om det inte fanns minst 2 vettiga SHL/HA-nyheter igår:
 {{"should_post": false, "digest_text": ""}}
 
@@ -157,7 +181,7 @@ Gårdagens artiklar ({date_label}):
     payload = {
         "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.5,
+        "temperature": 0.35,
         "response_format": {"type": "json_object"},
     }
 
@@ -172,6 +196,9 @@ Gårdagens artiklar ({date_label}):
             return None
         text = parsed.get("digest_text", "").strip()
         text = re.sub(r"https?://\S+", "", text).strip()
+        # Säkerställ luftiga radbrytningar mellan punkter om modellen bara satte enkel radbrytning
+        text = re.sub(r"\n(•\s)", r"\n\n\1", text)
+        text = re.sub(r"\n{3,}", "\n\n", text)
         return text or None
     except Exception as exc:
         print(f"Groq-fel vid morgonbriefing: {exc}")
@@ -189,10 +216,10 @@ def post_digest_embed(digest_text, target_date):
 
     embed = {
         "author": {"name": "☕ MORGONKOLLEN • SHL & HockeyAllsvenskan"},
-        "title": f"Gårdagens viktigaste hockeynyheter ({date_label})",
+        "title": f"Gårdagens viktigaste nyheter – {date_label}",
         "description": digest_text,
         "color": 3447003,
-        "footer": {"text": "Sammanställt från Hockeysverige & Expressen Hockey"},
+        "footer": {"text": "Hockeysverige & Expressen Hockey"},
     }
 
     r = requests.post(WEBHOOK_URL, json={"embeds": [embed]}, timeout=15)
