@@ -63,7 +63,6 @@ def clean_text(raw):
     txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
     txt = re.sub(r"\.\.\.+", "…", txt)
     txt = re.sub(r"\s+([.,!?])", r"\1", txt)
-    # Rätta vanliga tidningsslarvfel deterministiskt
     txt = re.sub(r"\bNu är det ([A-ZÅÄÖ][a-zåäö]+)", r"Nu är \1", txt)
     txt = re.sub(r"\bNu är den ([A-ZÅÄÖ][a-zåäö]+)", r"Nu är \1", txt)
     return re.sub(r"\s+", " ", txt).strip()
@@ -123,13 +122,16 @@ def collect_yesterdays_articles(target_date):
 
 
 def preserve_original_proper_nouns(text, orig_title, orig_summary):
-    """Återställer egennamn om AI:n råkade 'rättstava' ett riktigt för-/efternamn (t.ex. Tristen -> Tristan)."""
-    orig_full = f"{orig_title} {orig_summary}"
-    orig_caps = re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_full)
+    """Återställer egennamn från originalet och harmoniserar stavning om rubrik och ingress skiljer sig (t.ex. Tristen/Tristan)."""
+    title_caps = re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_title)
+    orig_caps = title_caps + re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_summary)
     orig_set = set(orig_caps)
 
     def repl(match):
         word = match.group(0)
+        for t_w in title_caps:
+            if t_w != word and len(t_w) == len(word) and sum(a != b for a, b in zip(t_w, word)) == 1:
+                return t_w
         if word in orig_set:
             return word
         for orig_w in orig_caps:
@@ -244,7 +246,7 @@ def post_digest_embed(digest_text, target_date):
         digest_text = digest_text[:3897].rsplit(" ", 1)[0] + "…"
 
     embed = {
-        "author": {"name": "☕ MORGONKOLLEN • SHL & HockeyAllsvenskan"},
+        "author": {"name": "☕ MORGONKOLLEN"},
         "title": f"Gårdagens viktigaste nyheter – {date_label}",
         "description": digest_text,
         "color": 3447003,
