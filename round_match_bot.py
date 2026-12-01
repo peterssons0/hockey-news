@@ -2,7 +2,6 @@ import os
 import re
 import html
 import json
-import time
 import hashlib
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -14,7 +13,7 @@ MATCH_WEBHOOK_URL = (
     os.environ.get("DISCORD_MATCH_WEBHOOK_URL")
     or os.environ.get("DISCORD_NEWS_WEBHOOK_URL")
 )
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 SEEN_MATCHES_FILE = "seen_round_matches.json"
 STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 
@@ -446,41 +445,6 @@ def score_interesting_match(match, articles):
     return buzz_score + both_active + detail_bonus + profile_hits
 
 
-def discover_available_models():
-    if not GEMINI_API_KEY:
-        return []
-    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
-    try:
-        r = requests.get(url, timeout=15)
-        if not r.ok:
-            return []
-        data = r.json()
-        available = []
-        for m in data.get("models", []):
-            methods = m.get("supportedGenerationMethods", [])
-            name = m.get("name", "").replace("models/", "")
-            low = name.lower()
-            if (
-                "generateContent" in methods
-                and "flash" in low
-                and not any(bad in low for bad in ("tts", "image", "audio", "lite"))
-            ):
-                available.append(name)
-
-        preferred_order = [
-            "gemini-2.5-flash",
-            "gemini-2.0-flash",
-            "gemini-flash-latest",
-        ]
-        ordered = [m for m in preferred_order if m in available]
-        for m in available:
-            if m not in ordered:
-                ordered.append(m)
-        return ordered[:4]
-    except Exception:
-        return ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
-
-
 def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders):
     home_short = short_team_name(match["home"])
     away_short = short_team_name(match["away"])
@@ -558,8 +522,8 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders
     )
 
-    if not GEMINI_API_KEY:
-        print("Varning: GEMINI_API_KEY saknas i miljön, använder fallback.")
+    if not GROQ_API_KEY:
+        print("Varning: GROQ_API_KEY saknas i miljön, använder fallback.")
         return fallback
 
     home_short = short_team_name(match["home"])
@@ -602,35 +566,30 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         f"Nyhetsunderlag:\n{quotes_block}"
     )
 
-    models_to_try = discover_available_models() or ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"]
-    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": "openai/gpt-oss-120b",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.6,
+    }
 
-    for model_name in models_to_try:
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={GEMINI_API_KEY}"
-        )
-        for attempt in range(2):
-            if attempt > 0:
-                time.sleep(2)
-            try:
-                r = requests.post(url, json=payload, timeout=25)
-                if r.status_code in (429, 503):
-                    print(f"{model_name} HTTP {r.status_code} (försök {attempt + 1})")
-                    continue
-                if not r.ok:
-                    print(f"{model_name} HTTP {r.status_code}")
-                    break
-                data = r.json()
-                text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                text = re.sub(r"https?://\S+", "", text).strip()
-                print(f"Genererade text med {model_name}.")
-                return text
-            except Exception as exc:
-                print(f"{model_name}-fel (försök {attempt + 1}): {exc}")
-
-    print("Alla Gemini-försök misslyckades, använder fallback.")
-    return fallback
+    try:
+        r = requests.post(url, headers=headers, json=payload, timeout=25)
+        if not r.ok:
+            print(f"Groq HTTP {r.status_code}: {r.text[:300]}")
+            return fallback
+        data = r.json()
+        text = data["choices"][0]["message"]["content"].strip()
+        text = re.sub(r"https?://\S+", "", text).strip()
+        print("Genererade matchanalys med Groq (openai/gpt-oss-120b).")
+        return text
+    except Exception as exc:
+        print(f"Groq-fel vid matchanalys, använder fallback: {exc}")
+        return fallback
 
 
 def post_to_channel(content):
