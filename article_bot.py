@@ -20,13 +20,18 @@ RSS_FEEDS = [
     {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/"},
 ]
 
-ALL_CLUBS = [
+SHL_CLUBS = [
     "Skellefteå", "Luleå", "Frölunda", "Färjestad", "Brynäs", "Björklöven",
     "HV71", "Linköping", "Malmö", "Rögle", "Timrå", "Växjö", "Örebro", "Djurgården",
+]
+
+HA_CLUBS = [
     "Leksand", "MoDo", "AIK", "Södertälje", "Karlskoga", "Mora",
     "Västerås", "Nybro", "Kalmar", "Almtuna", "Östersund", "Oskarshamn",
     "Vimmerby", "Visby/Roma",
 ]
+
+ALL_CLUBS = SHL_CLUBS + HA_CLUBS
 
 SKIP_TRANSFER_COACH_WORDS = [
     "klar för", "värvar", "rykte", "ryktas", "lämnar", "bryter",
@@ -68,9 +73,10 @@ def save_state(state):
 
 
 def clean_text(raw):
-    txt = html.unescape(re.sub(r"<[^>]+>", " ", raw or ""))
+    txt = html.unescape(re.sub(r"<[^>]+>", " ", str(raw or "")))
     txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
     txt = re.sub(r"\.\.\.+", "…", txt)
+    txt = re.sub(r"\s+([.,!?])", r"\1", txt)
     return re.sub(r"\s+", " ", txt).strip()
 
 
@@ -85,6 +91,27 @@ def is_basic_candidate(title, summary):
         or "shl" in combined
         or "hockeyallsvenskan" in combined
     )
+
+
+def preserve_original_proper_nouns(text, orig_title, orig_summary):
+    """Förhindrar att AI:n ändrar stavning på namn i underlaget."""
+    title_caps = re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_title)
+    orig_caps = title_caps + re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_summary)
+    orig_set = set(orig_caps)
+
+    def repl(match):
+        word = match.group(0)
+        for t_w in title_caps:
+            if t_w != word and len(t_w) == len(word) and sum(a != b for a, b in zip(t_w, word)) == 1:
+                return t_w
+        if word in orig_set:
+            return word
+        for orig_w in orig_caps:
+            if len(orig_w) == len(word) and sum(a != b for a, b in zip(orig_w, word)) == 1:
+                return orig_w
+        return word
+
+    return re.sub(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", repl, text)
 
 
 def last_message_is_bot():
@@ -118,26 +145,34 @@ def pick_and_write_with_ai(candidates):
         for i, c in enumerate(pool)
     )
 
+    shl_str = ", ".join(SHL_CLUBS)
+    ha_str = ", ".join(HA_CLUBS)
+
     prompt = f"""Du är sportredaktör för en initierad svensk hockeychatt på Discord som följer SHL och HockeyAllsvenskan (säsongen 2026/2027).
 
-Nedan får du en lista med nya artiklar. Din uppgift är att välja ut DEN MEST INTRESSANTA OCH RELEVANTA hockeynyheten att posta – eller svara med chosen_index = -1 om INGEN artikel håller måttet.
+AKTUELL SERIEINDELNING 2026/2027 (FÖLJ DENNA STRIKT):
+- SHL-lag (14 st): {shl_str}
+- HockeyAllsvenskan-lag (14 st): {ha_str}
+(Björklöven spelar i SHL. Leksand och MoDo spelar i HockeyAllsvenskan.)
 
-VAD SOM RÄKNAS SOM VIKTIGT & LÄSVÄRT (välj en sådan):
+Nedan får du nya artiklar. Din uppgift är att välja ut DEN MEST INTRESSANTA OCH RELEVANTA hockeynyheten att posta – eller svara med chosen_index = -1 om INGEN artikel håller måttet.
+
+VAD SOM RÄKNAS SOM VIKTIGT & LÄSVÄRT:
 - Skadebesked, tunga avbräck eller viktiga comebacker.
 - Avstängningar, disciplinärenden, domardebatt eller heta utspel mellan tränare/spelare.
 - Formkriser, krismöten, taktiska förändringar, kedjeändringar eller power ranking / maktranking.
 - Nyheter om topplag, heta publiklag eller matcher/besked som har stor sportslig påverkan i SHL eller HockeyAllsvenskan.
 - Behandla alla klubbar i SHL och HockeyAllsvenskan likvärdigt – styr helt efter nyhetsvärde och sportslig tyngd.
 
-VAD DU ALLTID SKA RATTA BORT (välj ALDRIG dessa, sätt chosen_index = -1 om bara sådana finns):
-- Privatliv, kärleksliv, relationer, festskvaller eller kändisartiklar (t.ex. "hittat kärleken", "wingade på lagfest").
-- Rena övergångar, nyförvärv, utlåningar eller tränarsparkningar (de hanteras redan av en separat transferbot).
+VAD DU ALLTID SKA RATTA BORT (sätt chosen_index = -1 om bara sådana finns):
+- Privatliv, kärleksliv, relationer, festskvaller eller kändisartiklar.
+- Rena övergångar, nyförvärv, utlåningar eller tränarsparkningar (hanteras redan av en separat transferbot).
 - Tunna klickbeten eller utfyllnadsartiklar utan verkligt sportsligt nyhetsvärde.
 
 OM DU VÄLJER EN ARTIKEL:
 - Skriv `post_text`: ett snabbt, kaxigt och lättläst snackisinlägg på svenska (2–3 korta meningar) med naturlig snacketon och glimt i ögat.
 - Utan rubrik, utan länk, utan standardfraser som "vad säger ni i chatten" och utan klyschor eller många emojis.
-- Hitta inte på fakta som inte står i underlaget.
+- **FAKTAREGLER:** Hitta inte på fakta, ändra inte tidsramar ("året ut" måste förbli "året ut"), gissa aldrig spelarpositioner (back/forward/målvakt) om det inte står i underlaget och ändra aldrig stavningen på namn.
 
 Svara ENDAST med giltig JSON i exakt detta format:
 {{"chosen_index": 0, "reason": "kort motivering", "post_text": "Din snackistext här..."}}
@@ -156,7 +191,7 @@ Artiklar:
     payload = {
         "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.4,
+        "temperature": 0.35,
         "response_format": {"type": "json_object"},
     }
 
@@ -177,6 +212,7 @@ Artiklar:
         chosen = pool[idx]
         text = parsed.get("post_text", "").strip()
         text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
+        text = preserve_original_proper_nouns(text, chosen["title"], chosen["summary"])
         if not text:
             return None
 
@@ -193,9 +229,14 @@ Artiklar:
 def post_to_channel(message_text):
     if not WEBHOOK_URL:
         print("Varning: DISCORD_NEWS_WEBHOOK_URL saknas!")
-        return
-    r = requests.post(WEBHOOK_URL, json={"content": message_text}, timeout=15)
-    r.raise_for_status()
+        return False
+    try:
+        r = requests.post(WEBHOOK_URL, json={"content": message_text}, timeout=15)
+        r.raise_for_status()
+        return True
+    except Exception as exc:
+        print(f"Kunde inte posta till Discord: {exc}")
+        return False
 
 
 def run():
@@ -206,13 +247,18 @@ def run():
         state["count"] = 0
 
     first_run = len(state["urls"]) == 0
-    candidates = []
+    per_source = {f["source"]: [] for f in RSS_FEEDS}
     state_changed = False
 
     for feed_info in RSS_FEEDS:
-        feed = feedparser.parse(feed_info["url"])
+        try:
+            feed = feedparser.parse(feed_info["url"])
+        except Exception as exc:
+            print(f"Kunde inte läsa RSS ({feed_info['source']}): {exc}")
+            continue
+
         for entry in reversed(feed.entries[:25]):
-            title = html.unescape(entry.get("title", "")).strip()
+            title = clean_text(entry.get("title", ""))
             link = entry.get("link", "").strip()
             summary = entry.get("summary", "")
             if not title or not link:
@@ -226,12 +272,21 @@ def run():
             state_changed = True
 
             if not first_run and is_basic_candidate(title, summary):
-                candidates.append({
+                per_source[feed_info["source"]].append({
                     "source": feed_info["source"],
                     "title": title,
                     "link": link,
                     "summary": summary,
                 })
+
+    # Varva kandidater från båda källorna så båda får lika stor chans i 12-poolen
+    candidates = []
+    lists = list(per_source.values())
+    max_len = max((len(lst) for lst in lists), default=0)
+    for idx in range(max_len):
+        for lst in lists:
+            if idx < len(lst):
+                candidates.append(lst[idx])
 
     if first_run:
         print("Första körningen klar: befintliga artiklar sparade som baslinje.")
@@ -239,8 +294,7 @@ def run():
         print("Senaste meddelandet i kanalen är redan från bot/webhook – väntar på svar innan nästa post.")
     elif state["count"] < MAX_POSTS_PER_DAY and candidates:
         result = pick_and_write_with_ai(candidates)
-        if result:
-            post_to_channel(result["message"])
+        if result and post_to_channel(result["message"]):
             state["count"] += 1
             print(f"Postade ({state['count']}/{MAX_POSTS_PER_DAY}): {result['title']}")
     else:
