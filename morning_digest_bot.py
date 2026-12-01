@@ -41,10 +41,6 @@ SWEDISH_MONTHS = {
     9: "september", 10: "oktober", 11: "november", 12: "december",
 }
 
-SWEDISH_WEEKDAYS = [
-    "måndag", "tisdag", "onsdag", "torsdag", "fredag", "lördag", "söndag"
-]
-
 
 def now_stockholm():
     return datetime.now(STOCKHOLM_TZ)
@@ -89,6 +85,21 @@ def is_relevant_league_article(title, summary):
     )
 
 
+def detect_league(title, summary):
+    combined = f"{title} {summary}".lower()
+    in_shl = any(re.search(rf"(?<!\w){re.escape(c.lower())}(?!\w)", combined) for c in SHL_CLUBS)
+    in_ha = any(re.search(rf"(?<!\w){re.escape(c.lower())}(?!\w)", combined) for c in HA_CLUBS)
+    if in_shl and not in_ha:
+        return "SHL"
+    if in_ha and not in_shl:
+        return "HockeyAllsvenskan"
+    if "hockeyallsvenskan" in combined and "shl" not in combined:
+        return "HockeyAllsvenskan"
+    if "shl" in combined and "hockeyallsvenskan" not in combined:
+        return "SHL"
+    return ""
+
+
 def collect_yesterdays_articles(target_date):
     articles = []
     seen_titles = set()
@@ -115,94 +126,38 @@ def collect_yesterdays_articles(target_date):
                 articles.append({
                     "source": feed_info["source"],
                     "title": title,
-                    "summary": summary[:320],
+                    "summary": summary,
                     "link": link,
+                    "league": detect_league(title, summary),
                 })
 
     return articles
 
 
-def sanitize_digest_text(text, source_corpus):
-    text = re.sub(r"https?://\S+", "", text).strip()
-    corpus_lower = source_corpus.lower()
-
-    role_replacements = [
-        (r"\bFörsvararen\b", "försvar", "Han"),
-        (r"\bförsvararen\b", "försvar", "han"),
-        (r"\bBacken\b", "back", "Han"),
-        (r"\bbacken\b", "back", "han"),
-        (r"\bForwarden\b", "forward", "Han"),
-        (r"\bforwarden\b", "forward", "han"),
-        (r"\bMålvakten\b", "målvakt", "Spelaren"),
-        (r"\bmålvakten\b", "målvakt", "spelaren"),
-        (r"\bsom sportchef\b", "sportchef", ""),
-        (r"\bsom ny sportchef\b", "sportchef", ""),
-        (r"\bsom huvudtränare\b", "tränare", ""),
-        (r"\bsom ny huvudtränare\b", "tränare", ""),
-        (r"\bsom ny tränare\b", "tränare", ""),
-    ]
-    for pattern, root_word, replacement in role_replacements:
-        if root_word not in corpus_lower:
-            text = re.sub(pattern, replacement, text)
-
-    text = re.sub(r" {2,}", " ", text)
-
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    bullet_lines = [line for line in lines if line.startswith("•")]
-    if bullet_lines:
-        return "\n\n".join(bullet_lines)
-
-    text = re.sub(r"\n(•\s)", r"\n\n\1", text)
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
-
-
-def generate_morning_digest(articles, target_date):
+def select_top_articles_with_ai(articles):
     if not GROQ_API_KEY:
         print("Varning: GROQ_API_KEY saknas!")
-        return None
+        return []
 
     pool = articles[:25]
     articles_block = "\n\n".join(
-        f"[{i}] ({a['source']}) {a['title']}\nIngress: {a['summary']}"
+        f"[{i}] ({a['source']}) {a['title']}\nIngress: {a['summary'][:350]}"
         for i, a in enumerate(pool)
     )
 
-    today_dt = now_stockholm()
-    weekday_name = SWEDISH_WEEKDAYS[today_dt.weekday()]
-    date_label = f"{target_date.day} {SWEDISH_MONTHS[target_date.month]}"
+    prompt = f"""Du är sportredaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan.
+Din ENDA uppgift är att välja ut index-numren för de **4 viktigaste och mest läsvärda nyhetsartiklarna** från listan nedan (eller 3 om färre är riktigt bra).
 
-    shl_str = ", ".join(SHL_CLUBS)
-    ha_str = ", ".join(HA_CLUBS)
-
-    prompt = f"""Du är sportredaktör för en initierad svensk hockey-Discord som följer SHL och HockeyAllsvenskan (säsongen 2026/2027).
-Det är {weekday_name} morgon och du ska skriva en superkoncis, faktatrogen och lättläst morgonbriefing över gårdagens viktigaste hockeynyheter ({date_label}).
-
-AKTUELL SERIEINDELNING 2026/2027 (FÖLJ DENNA STRIKT):
-- SHL-lag (14 st): {shl_str}
-- HockeyAllsvenskan-lag (14 st): {ha_str}
-(Björklöven spelar i SHL. Leksand och MoDo spelar i HockeyAllsvenskan.)
-
-UPPGIFT:
-1. Välj ut **4 viktiga nyheter** från gårdagen om underlaget räcker (annars 3). Ta gärna med både SHL och HockeyAllsvenskan om relevanta nyheter finns.
-2. Ratta bort kändisskvaller, relationsnyheter och tunna klickbeten.
-3. Formatera texten exakt så här (inga hälsningsfraser och INGEN avslutande pepp-mening):
-   - Endast punktlistor separerade med tomrad (`\\n\\n`).
-   - Varje punkt ska följa mönstret:
-     `• **Kort kärnfull rubrik (Liga)** – 1 kort, rak mening med ren fakta ur ingressen.`
-
-STRIKTA FAKTAREGLER (FÅR ALDRIG BRYTAS):
-- **Blanda ALDRIG ihop skadetider eller detaljer för olika spelare:** Om sex spelare missar en match och EN spelare (t.ex. Pontus Johansson) är borta året ut, skriv just det – skriv ALDRIG att alla sex är borta året ut.
-- **Skriv idiomatisk, rak journalistik utan tomma utfyllnadsfraser:** Hitta inte på konstiga formuleringar som "försvagar lagets CHL-match" eller klyschor som "vilket signalerar en ny riktning för klubben" eller "ett nytt kapitel". Stanna vid själva nyhetsfaktan.
-- **Skilj på rykte och klart:** Om en spelare förhandlar eller ryktas till en klubb, skriv det tydligt i rubriken (t.ex. `• **Björklöven i slutförhandlingar med Maxime Fortier (SHL)** – ...`), aldrig som att det redan är klart.
-- **Gissa ALDRIG spelarpositioner eller ledarroller:** Skriv ALDRIG "försvararen", "backen", "forwarden", "målvakten", "sportchef" eller "huvudtränare" om titeln inte står bokstavligen i underlaget.
-- **Stava namn exakt som i källan** (t.ex. "Tristen", inte "Tristan") och **kontrollera alltid rätt liga** mot listorna ovan. Inga länkar i texten.
+PRIORITERA:
+- Tunga skadebesked, avstängningar, tränarbyten, stora övergångar/slutförhandlingar, viktiga matchresultat eller het sportslig debatt.
+- Undvik dubbletter om samma händelse (välj den artikel som har tydligast och mest informativ ingress).
+- Ratta bort kändisskvaller, relationsnyheter och tunna klickbeten.
 
 Svara ENDAST med giltig JSON i exakt detta format:
-{{"should_post": true, "digest_text": "• **Rubrik 1 (SHL)** – Text...\\n\\n• **Rubrik 2 (HockeyAllsvenskan)** – Text..."}}
-eller om det inte fanns minst 2 vettiga SHL/HA-nyheter igår:
-{{"should_post": false, "digest_text": ""}}
+{{"selected_indices": [0, 3, 5, 8]}}
+(Om färre än 2 vettiga artiklar finns, svara {{"selected_indices": []}}.)
 
-Gårdagens artiklar ({date_label}):
+Artiklar:
 {articles_block}
 """
 
@@ -214,26 +169,42 @@ Gårdagens artiklar ({date_label}):
     payload = {
         "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.1,
+        "temperature": 0.0,
         "response_format": {"type": "json_object"},
     }
 
     try:
-        r = requests.post(url, headers=headers, json=payload, timeout=30)
+        r = requests.post(url, headers=headers, json=payload, timeout=25)
         if not r.ok:
             print(f"Groq HTTP {r.status_code}: {r.text[:300]}")
-            return None
+            return []
         parsed = json.loads(r.json()["choices"][0]["message"]["content"])
-        if not parsed.get("should_post"):
-            print("AI bedömde att gårdagen hade för få tunga nyheter.")
-            return None
-        text = parsed.get("digest_text", "").strip()
-        if not text:
-            return None
-        return sanitize_digest_text(text, articles_block)
+        indices = parsed.get("selected_indices", [])
+        chosen = []
+        used = set()
+        for idx in indices:
+            if isinstance(idx, int) and 0 <= idx < len(pool) and idx not in used:
+                used.add(idx)
+                chosen.append(pool[idx])
+        return chosen[:4]
     except Exception as exc:
-        print(f"Groq-fel vid morgonbriefing: {exc}")
-        return None
+        print(f"Groq-fel vid urval: {exc}")
+        return []
+
+
+def format_digest_from_sources(chosen_articles):
+    blocks = []
+    for art in chosen_articles:
+        title = art["title"].rstrip(".")
+        league_tag = f" ({art['league']})" if art["league"] else ""
+        body = art["summary"].strip()
+        if len(body) > 360:
+            body = body[:357].rsplit(" ", 1)[0] + "…"
+        if body:
+            blocks.append(f"• **{title}{league_tag}**\n{body}")
+        else:
+            blocks.append(f"• **{title}{league_tag}**")
+    return "\n\n".join(blocks)
 
 
 def post_digest_embed(digest_text, target_date):
@@ -273,14 +244,16 @@ def run():
         print("För få artiklar från gårdagen för att skapa en morgonbriefing.")
         return
 
-    digest = generate_morning_digest(articles, yesterday)
-    if not digest:
+    chosen = select_top_articles_with_ai(articles)
+    if len(chosen) < 2:
+        print("AI hittade för få tunga nyheter.")
         return
 
+    digest = format_digest_from_sources(chosen)
     post_digest_embed(digest, yesterday)
     state["last_posted_for_date"] = yesterday_str
     save_state(state)
-    print(f"Postade morgonbriefing för {yesterday_str}!")
+    print(f"Postade morgonbriefing för {yesterday_str} ({len(chosen)} nyheter)!")
 
 
 if __name__ == "__main__":
