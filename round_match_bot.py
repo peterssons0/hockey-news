@@ -64,11 +64,37 @@ def today_str():
     return now_stockholm().strftime("%Y-%m-%d")
 
 
+def parse_match_dt(match_date_str, clock_str):
+    try:
+        dt = datetime.strptime(f"{match_date_str} {clock_str}", "%Y-%m-%d %H:%M")
+        return dt.replace(tzinfo=STOCKHOLM_TZ)
+    except Exception:
+        return None
+
+
 def clean_text(raw):
     txt = html.unescape(re.sub(r"<[^>]+>", " ", str(raw or "")))
     txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
     txt = re.sub(r"\.\.\.+", "…", txt)
+    txt = re.sub(r"\s+([.,!?])", r"\1", txt)
     return re.sub(r"\s+", " ", txt).strip()
+
+
+def preserve_original_proper_nouns(text, source_text):
+    """Förhindrar att AI:n ändrar stavning på namn i underlaget."""
+    orig_caps = re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", source_text)
+    orig_set = set(orig_caps)
+
+    def repl(match):
+        word = match.group(0)
+        if word in orig_set:
+            return word
+        for orig_w in orig_caps:
+            if len(orig_w) == len(word) and sum(a != b for a, b in zip(orig_w, word)) == 1:
+                return orig_w
+        return word
+
+    return re.sub(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", repl, text)
 
 
 def short_team_name(team_name):
@@ -176,7 +202,6 @@ def text_mentions_team(text, team_name):
 def fetch_league_matches(league_cfg):
     matches = []
     now_dt = now_stockholm()
-    now_str = now_dt.strftime("%Y-%m-%d %H:%M")
     headers = {"User-Agent": "Mozilla/5.0"}
 
     try:
@@ -228,10 +253,11 @@ def fetch_league_matches(league_cfg):
                 continue
 
             clock = time_val.zfill(5) if time_val else "19:00"
-            sort_dt = f"{current_date} {clock}"
-            if sort_dt < now_str:
+            match_dt = parse_match_dt(current_date, clock)
+            if not match_dt or match_dt <= now_dt:
                 continue
 
+            sort_dt = match_dt.strftime("%Y-%m-%d %H:%M")
             key = hashlib.md5(
                 f"{league_cfg['name']}|{home}|{away}|{sort_dt}".lower().encode("utf-8")
             ).hexdigest()
@@ -463,11 +489,11 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
                 f"toppstriden handlar den här kvällen om att visa styrka mot en direkt konkurrent "
                 f"och inte bjuda på några gratis omställningar i mittzon."
             )
-        elif h_rank >= 11 and a_rank >= 11:
+        elif h_rank >= 10 and a_rank >= 10:
             p1 = (
                 f"{home_short} ligger på plats {h_rank} och {away_short} på plats {a_rank}, "
-                f"vilket gör det här till en viktig streckmatch på den nedre halvan av {league}. "
-                f"När marginalerna nere runt kvalstrecket är så här små väger varje poäng tungt."
+                f"vilket gör det här till en viktig match på den nedre halvan av {league}. "
+                f"När marginalerna nere i tabellen är så här små väger varje poäng tungt."
             )
         else:
             p1 = (
@@ -552,11 +578,12 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         "bra flyt och auktoritet – helt utan klyschor.\n"
         "REGLER:\n"
         "1. Skriv ALDRIG ut antal matcher i parenteser och hitta aldrig på poäng.\n"
-        "2. Anpassa tonen efter tabellplaceringarna (toppmöte om båda är topp 6, streckmatch om båda är plats 11–14).\n"
+        "2. Anpassa tonen efter tabellplaceringarna (toppmöte om båda är topp 6, bottenmöte/streckmatch om båda är plats 10+).\n"
         "3. Använd korrekt svensk genitiv (t.ex. 'Skellefteå AIK:s', inte 'Skellefteå AIKs').\n"
-        f"4. Börja med en fetstilt rubrik (`**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒`) "
+        "4. Ändra aldrig stavning på namn och gissa inte spelarroller som inte står i underlaget.\n"
+        f"5. Börja med en fetstilt rubrik (`**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒`) "
         f"följt av exakt dessa 3 delrubriker i fetstil: **Läget i tabellen**, {second_heading} och **Matchen i matchen**.\n"
-        "5. Inga länkar och max 1–2 sparsamma emojis.\n\n"
+        "6. Inga länkar och max 1–2 sparsamma emojis.\n\n"
         f"Liga: {league}\n"
         f"Match: {home_short} mot {away_short} ({match['start_time']})\n"
         f"Tabell {home_short}: {home_stat_obj['summary'] or 'okänd'}\n"
@@ -574,7 +601,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     payload = {
         "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.6,
+        "temperature": 0.45,
     }
 
     try:
@@ -585,6 +612,10 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         data = r.json()
         text = data["choices"][0]["message"]["content"].strip()
         text = re.sub(r"https?://\S+", "", text).strip()
+        text = preserve_original_proper_nouns(
+            text,
+            f"{home_short} {away_short} {leaders_home_str} {leaders_away_str} {quotes_block}",
+        )
         print("Genererade matchanalys med Groq (openai/gpt-oss-120b).")
         return text
     except Exception as exc:
@@ -595,11 +626,18 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
 def post_to_channel(content):
     if not MATCH_WEBHOOK_URL:
         print("Varning: ingen webhook satt för matchanalys.")
-        return
+        return False
     if len(content) > 1980:
         content = content[:1977].rsplit(" ", 1)[0] + "…"
-    r = requests.post(MATCH_WEBHOOK_URL, json={"content": content}, timeout=15)
-    r.raise_for_status()
+        if content.count("**") % 2 != 0:
+            content += "**"
+    try:
+        r = requests.post(MATCH_WEBHOOK_URL, json={"content": content}, timeout=15)
+        r.raise_for_status()
+        return True
+    except Exception as exc:
+        print(f"Kunde inte posta matchanalys till Discord: {exc}")
+        return False
 
 
 def hours_until_match(start_time_str):
@@ -656,17 +694,16 @@ def run():
         msg = generate_match_reflection(
             best_match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders
         )
-        post_to_channel(msg)
-
-        state["matches"].append(best_match["key"])
-        state["rounds_posted"].append(round_token)
-        seen_set.add(best_match["key"])
-        rounds_posted_set.add(round_token)
-        save_seen_matches(state)
-        print(
-            f"[{league_name}] Postade omgångens match ({best_match['start_time']}): "
-            f"{best_match['home']} mot {best_match['away']}"
-        )
+        if post_to_channel(msg):
+            state["matches"].append(best_match["key"])
+            state["rounds_posted"].append(round_token)
+            seen_set.add(best_match["key"])
+            rounds_posted_set.add(round_token)
+            save_seen_matches(state)
+            print(
+                f"[{league_name}] Postade omgångens match ({best_match['start_time']}): "
+                f"{best_match['home']} mot {best_match['away']}"
+            )
 
 
 if __name__ == "__main__":
