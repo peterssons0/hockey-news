@@ -126,7 +126,7 @@ def sanitize_digest_text(text, source_corpus):
     text = re.sub(r"https?://\S+", "", text).strip()
     corpus_lower = source_corpus.lower()
 
-    # Om modellen ändå hittade på en position som inte nämns i källmaterialet, ersätt den
+    # Om modellen ändå hittade på en position eller ledarroll som inte nämns i källmaterialet, ersätt den
     role_replacements = [
         (r"\bFörsvararen\b", "försvar", "Han"),
         (r"\bförsvararen\b", "försvar", "han"),
@@ -136,10 +136,17 @@ def sanitize_digest_text(text, source_corpus):
         (r"\bforwarden\b", "forward", "han"),
         (r"\bMålvakten\b", "målvakt", "Spelaren"),
         (r"\bmålvakten\b", "målvakt", "spelaren"),
+        (r"\bsom sportchef\b", "sportchef", ""),
+        (r"\bsom ny sportchef\b", "sportchef", ""),
+        (r"\bsom huvudtränare\b", "tränare", ""),
+        (r"\bsom ny huvudtränare\b", "tränare", ""),
+        (r"\bsom ny tränare\b", "tränare", ""),
     ]
     for pattern, root_word, replacement in role_replacements:
         if root_word not in corpus_lower:
             text = re.sub(pattern, replacement, text)
+
+    text = re.sub(r" {2,}", " ", text)
 
     # Ta bort eventuella avslutande pepp-rader efter sista punkten
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -187,10 +194,11 @@ UPPGIFT:
 
 STRIKTA FAKTARELGER (FÅR ALDRIG BRYTAS):
 - **Ändra aldrig tidsramar eller fakta:** Om källan säger "borta året ut", skriv "borta året ut" – skriv ALDRIG "missar resten av säsongen".
-- **Skilj på rykte och klart:** Om en spelare bara förhandlar eller ryktas till en klubb, skriv det tydligt i rubriken (t.ex. `• **Björklöven jagar Maxime Fortier (SHL)** – ...`), aldrig som att det redan är klart.
-- **Gissa ALDRIG spelarpositioner:** Skriv ALDRIG "försvararen", "backen", "forwarden" eller "målvakten" om ordet inte står bokstavligen i underlaget – använd spelarens namn eller "han".
-- **Rätt liga:** Kontrollera alltid mot listorna ovan så inget lag hamnar i fel liga.
-- Inga länkar i texten.
+- **Skilj på rykte och klart:** Om en spelare bara förhandlar eller ryktas till en klubb, skriv det tydligt i rubriken (t.ex. `• **Björklöven i slutförhandlingar med Maxime Fortier (SHL)** – ...`), aldrig som att det redan är klart.
+- **Gissa ALDRIG spelarpositioner eller ledarroller:** Skriv ALDRIG "försvararen", "backen", "forwarden", "målvakten", "sportchef" eller "huvudtränare" om titeln inte står bokstavligen i underlaget – skriv t.ex. "tar över i Djurgården" i stället för att gissa titel.
+- **Stava namn exakt som i källan:** Ändra aldrig stavning på förnamn eller efternamn (t.ex. skriv "Tristen", inte "Tristan").
+- **Ingen upprepning mellan rubrik och text:** Meningen efter tankstrecket ska tillföra ny detalj eller kontext ur ingressen, inte bara upprepa rubriken med andra ord.
+- **Rätt liga:** Kontrollera alltid mot listorna ovan så inget lag hamnar i fel liga. Inga länkar i texten.
 
 Svara ENDAST med giltig JSON i exakt detta format:
 {{"should_post": true, "digest_text": "• **Rubrik 1 (SHL)** – Text...\\n\\n• **Rubrik 2 (HockeyAllsvenskan)** – Text..."}}
