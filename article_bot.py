@@ -20,10 +20,6 @@ RSS_FEEDS = [
     {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/"},
 ]
 
-PRIORITY_TEAMS = [
-    "Skellefteå", "Djurgården", "Frölunda", "Färjestad", "Luleå", "Brynäs", "AIK"
-]
-
 ALL_CLUBS = [
     "Skellefteå", "Luleå", "Frölunda", "Färjestad", "Brynäs", "Björklöven",
     "HV71", "Linköping", "Malmö", "Rögle", "Timrå", "Växjö", "Örebro", "Djurgården",
@@ -39,13 +35,9 @@ SKIP_TRANSFER_COACH_WORDS = [
     "entledigad", "ny huvudtränare", "ny tränare", "tränarbyte",
 ]
 
-SKIP_NOISE_WORDS = [
+HARD_NOISE_WORDS = [
     "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl",
     "sänkte", "besegrade", "vann mot", "förlorade", "inför matchen",
-    "podden", "studio", "betyg", "intervju", "porträtt", "krönika",
-    "säger i stor intervju", "berättar om hur",
-    "kärleken", "hittat kärleken", "flickvän", "flickvännen", "pojkvän",
-    "pojkvännen", "dejtar", "förlovad", "bröllop", "bebis",
 ]
 
 
@@ -82,9 +74,9 @@ def clean_text(raw):
     return re.sub(r"\s+", " ", txt).strip()
 
 
-def is_interesting_article(title, summary):
+def is_basic_candidate(title, summary):
     combined = f"{title} {summary}".lower()
-    if any(w in combined for w in SKIP_NOISE_WORDS):
+    if any(w in combined for w in HARD_NOISE_WORDS):
         return False
     if any(w in title.lower() for w in SKIP_TRANSFER_COACH_WORDS):
         return False
@@ -92,22 +84,7 @@ def is_interesting_article(title, summary):
         any(club.lower() in combined for club in ALL_CLUBS)
         or "shl" in combined
         or "hockeyallsvenskan" in combined
-        or "power ranking" in combined
-        or "maktranking" in combined
     )
-
-
-def score_article(title, summary):
-    combined = f"{title} {summary}".lower()
-    score = 1
-    for team in PRIORITY_TEAMS:
-        if team.lower() in combined:
-            score += 2
-    if any(w in combined for w in ["besked", "tvingas", "chock", "avstängd", "skada", "kris", "slutspel", "toppmöte", "beslut"]):
-        score += 2
-    if any(w in combined for w in ["power ranking", "maktranking"]):
-        score += 3
-    return score
 
 
 def last_message_is_bot():
@@ -130,23 +107,46 @@ def last_message_is_bot():
         return False
 
 
-def rewrite_with_ai(source, title, summary, link):
-    cleaned = clean_text(summary)
-    fallback = f"{cleaned}\n{link}"
+def pick_and_write_with_ai(candidates):
     if not GROQ_API_KEY:
-        print("Varning: GROQ_API_KEY saknas, använder fallback.")
-        return fallback
+        print("Varning: GROQ_API_KEY saknas!")
+        return None
 
-    prompt = (
-        "Du är redaktör för en hockeychatt på Discord om SHL och HockeyAllsvenskan. "
-        "Om artikeln främst handlar om privatliv, kärleksliv, relationer eller kändisskvaller utan tydlig sportslig/hockeymässig relevans (som form, spel, tabell, trupp, skada eller match), svara ENDAST med ordet SKIP.\n\n"
-        "Annars skriver du ett snabbt, kaxigt och lättläst snackisinlägg på svenska utan rubrik och utan länk i 2–3 korta meningar "
-        "med naturlig snacketon och glimt i ögat. Avsluta inte med någon standardfras som 'vad säger ni i chatten' eller liknande, "
-        "och undvik klyschor och många emojis. Hitta inte på fakta som inte står i underlaget.\n\n"
-        f"Källa: {source}\n"
-        f"Rubrik: {title}\n"
-        f"Underlag: {cleaned}"
+    pool = candidates[-12:]
+    articles_block = "\n\n".join(
+        f"[{i}] Källa: {c['source']}\nRubrik: {c['title']}\nIngress: {clean_text(c['summary'])}"
+        for i, c in enumerate(pool)
     )
+
+    prompt = f"""Du är sportredaktör för en initierad svensk hockeychatt på Discord som följer SHL och HockeyAllsvenskan (säsongen 2026/2027).
+
+Nedan får du en lista med nya artiklar. Din uppgift är att välja ut DEN MEST INTRESSANTA OCH RELEVANTA hockeynyheten att posta – eller svara med chosen_index = -1 om INGEN artikel håller måttet.
+
+VAD SOM RÄKNAS SOM VIKTIGT & LÄSVÄRT (välj en sådan):
+- Skadebesked, tunga avbräck eller viktiga comebacker.
+- Avstängningar, disciplinärenden, domardebatt eller heta utspel mellan tränare/spelare.
+- Formkriser, krismöten, taktiska förändringar, kedjeändringar eller power ranking / maktranking.
+- Nyheter om topplag, heta publiklag eller matcher/besked som har stor sportslig påverkan i SHL eller HockeyAllsvenskan.
+- Behandla alla klubbar i SHL och HockeyAllsvenskan likvärdigt – styr helt efter nyhetsvärde och sportslig tyngd.
+
+VAD DU ALLTID SKA RATTA BORT (välj ALDRIG dessa, sätt chosen_index = -1 om bara sådana finns):
+- Privatliv, kärleksliv, relationer, festskvaller eller kändisartiklar (t.ex. "hittat kärleken", "wingade på lagfest").
+- Rena övergångar, nyförvärv, utlåningar eller tränarsparkningar (de hanteras redan av en separat transferbot).
+- Tunna klickbeten eller utfyllnadsartiklar utan verkligt sportsligt nyhetsvärde.
+
+OM DU VÄLJER EN ARTIKEL:
+- Skriv `post_text`: ett snabbt, kaxigt och lättläst snackisinlägg på svenska (2–3 korta meningar) med naturlig snacketon och glimt i ögat.
+- Utan rubrik, utan länk, utan standardfraser som "vad säger ni i chatten" och utan klyschor eller många emojis.
+- Hitta inte på fakta som inte står i underlaget.
+
+Svara ENDAST med giltig JSON i exakt detta format:
+{{"chosen_index": 0, "reason": "kort motivering", "post_text": "Din snackistext här..."}}
+eller om ingen passar:
+{{"chosen_index": -1, "reason": "Ingen sportsligt relevant nyhet", "post_text": ""}}
+
+Artiklar:
+{articles_block}
+"""
 
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
@@ -156,33 +156,45 @@ def rewrite_with_ai(source, title, summary, link):
     payload = {
         "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.7,
+        "temperature": 0.4,
+        "response_format": {"type": "json_object"},
     }
 
     try:
-        r = requests.post(url, headers=headers, json=payload, timeout=20)
+        r = requests.post(url, headers=headers, json=payload, timeout=25)
         if not r.ok:
             print(f"Groq HTTP {r.status_code}: {r.text[:300]}")
-            return fallback
-        data = r.json()
-        text = data["choices"][0]["message"]["content"].strip()
-        if text.strip().upper() == "SKIP":
             return None
+        raw_text = r.json()["choices"][0]["message"]["content"]
+        parsed = json.loads(raw_text)
+
+        idx = int(parsed.get("chosen_index", -1))
+        reason = parsed.get("reason", "")
+        if idx < 0 or idx >= len(pool):
+            print(f"AI valde ingen artikel ({reason}).")
+            return None
+
+        chosen = pool[idx]
+        text = parsed.get("post_text", "").strip()
         text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
-        return f"{text}\n{link}"
+        if not text:
+            return None
+
+        print(f"AI valde [{idx}] '{chosen['title']}' – Skäl: {reason}")
+        return {
+            "title": chosen["title"],
+            "message": f"{text}\n{chosen['link']}",
+        }
     except Exception as exc:
-        print(f"Groq-fel, använder fallback: {exc}")
-        return fallback
+        print(f"Groq-fel vid urval/omskrivning: {exc}")
+        return None
 
 
 def post_to_channel(message_text):
     if not WEBHOOK_URL:
         print("Varning: DISCORD_NEWS_WEBHOOK_URL saknas!")
         return
-    payload = {
-        "content": message_text,
-    }
-    r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+    r = requests.post(WEBHOOK_URL, json={"content": message_text}, timeout=15)
     r.raise_for_status()
 
 
@@ -213,13 +225,12 @@ def run():
             state["urls"].add(url_id)
             state_changed = True
 
-            if not first_run and is_interesting_article(title, summary):
+            if not first_run and is_basic_candidate(title, summary):
                 candidates.append({
                     "source": feed_info["source"],
                     "title": title,
                     "link": link,
                     "summary": summary,
-                    "score": score_article(title, summary),
                 })
 
     if first_run:
@@ -227,20 +238,11 @@ def run():
     elif last_message_is_bot():
         print("Senaste meddelandet i kanalen är redan från bot/webhook – väntar på svar innan nästa post.")
     elif state["count"] < MAX_POSTS_PER_DAY and candidates:
-        candidates.sort(key=lambda x: x["score"], reverse=True)
-        posted = False
-        for best in candidates:
-            msg = rewrite_with_ai(best["source"], best["title"], best["summary"], best["link"])
-            if not msg:
-                print(f"AI hoppade över snackis/ej hockey: {best['title']}")
-                continue
-            post_to_channel(msg)
+        result = pick_and_write_with_ai(candidates)
+        if result:
+            post_to_channel(result["message"])
             state["count"] += 1
-            posted = True
-            print(f"Postade ({state['count']}/{MAX_POSTS_PER_DAY}): {best['title']}")
-            break
-        if not posted:
-            print("Kandidater fanns men alla ratades av AI-filtret.")
+            print(f"Postade ({state['count']}/{MAX_POSTS_PER_DAY}): {result['title']}")
     else:
         print("Inget nytt att posta idag eller dagstaket nått.")
 
