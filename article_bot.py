@@ -44,6 +44,8 @@ SKIP_NOISE_WORDS = [
     "sänkte", "besegrade", "vann mot", "förlorade", "inför matchen",
     "podden", "studio", "betyg", "intervju", "porträtt", "krönika",
     "säger i stor intervju", "berättar om hur",
+    "kärleken", "hittat kärleken", "flickvän", "flickvännen", "pojkvän",
+    "pojkvännen", "dejtar", "förlovad", "bröllop", "bebis",
 ]
 
 
@@ -136,10 +138,11 @@ def rewrite_with_ai(source, title, summary, link):
         return fallback
 
     prompt = (
-        "Du skriver snabba, kaxiga och lättlästa snackisinlägg på svenska för en hockeychatt på Discord om SHL och HockeyAllsvenskan. "
-        "Skriv utan rubrik och utan länk i 2–3 korta meningar med naturlig snacketon och glimt i ögat. "
-        "Avsluta inte med någon standardfras som 'vad säger ni i chatten' eller liknande, och undvik klyschor och många emojis. "
-        "Hitta inte på fakta som inte står i underlaget.\n\n"
+        "Du är redaktör för en hockeychatt på Discord om SHL och HockeyAllsvenskan. "
+        "Om artikeln främst handlar om privatliv, kärleksliv, relationer eller kändisskvaller utan tydlig sportslig/hockeymässig relevans (som form, spel, tabell, trupp, skada eller match), svara ENDAST med ordet SKIP.\n\n"
+        "Annars skriver du ett snabbt, kaxigt och lättläst snackisinlägg på svenska utan rubrik och utan länk i 2–3 korta meningar "
+        "med naturlig snacketon och glimt i ögat. Avsluta inte med någon standardfras som 'vad säger ni i chatten' eller liknande, "
+        "och undvik klyschor och många emojis. Hitta inte på fakta som inte står i underlaget.\n\n"
         f"Källa: {source}\n"
         f"Rubrik: {title}\n"
         f"Underlag: {cleaned}"
@@ -163,6 +166,8 @@ def rewrite_with_ai(source, title, summary, link):
             return fallback
         data = r.json()
         text = data["choices"][0]["message"]["content"].strip()
+        if text.strip().upper() == "SKIP":
+            return None
         text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
         return f"{text}\n{link}"
     except Exception as exc:
@@ -223,11 +228,19 @@ def run():
         print("Senaste meddelandet i kanalen är redan från bot/webhook – väntar på svar innan nästa post.")
     elif state["count"] < MAX_POSTS_PER_DAY and candidates:
         candidates.sort(key=lambda x: x["score"], reverse=True)
-        best = candidates[0]
-        msg = rewrite_with_ai(best["source"], best["title"], best["summary"], best["link"])
-        post_to_channel(msg)
-        state["count"] += 1
-        print(f"Postade ({state['count']}/{MAX_POSTS_PER_DAY}): {best['title']}")
+        posted = False
+        for best in candidates:
+            msg = rewrite_with_ai(best["source"], best["title"], best["summary"], best["link"])
+            if not msg:
+                print(f"AI hoppade över snackis/ej hockey: {best['title']}")
+                continue
+            post_to_channel(msg)
+            state["count"] += 1
+            posted = True
+            print(f"Postade ({state['count']}/{MAX_POSTS_PER_DAY}): {best['title']}")
+            break
+        if not posted:
+            print("Kandidater fanns men alla ratades av AI-filtret.")
     else:
         print("Inget nytt att posta idag eller dagstaket nått.")
 
