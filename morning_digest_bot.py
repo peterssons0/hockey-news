@@ -122,6 +122,35 @@ def collect_yesterdays_articles(target_date):
     return articles
 
 
+def sanitize_digest_text(text, source_corpus):
+    text = re.sub(r"https?://\S+", "", text).strip()
+    corpus_lower = source_corpus.lower()
+
+    # Om modellen ändå hittade på en position som inte nämns i källmaterialet, ersätt den
+    role_replacements = [
+        (r"\bFörsvararen\b", "försvar", "Han"),
+        (r"\bförsvararen\b", "försvar", "han"),
+        (r"\bBacken\b", "back", "Han"),
+        (r"\bbacken\b", "back", "han"),
+        (r"\bForwarden\b", "forward", "Han"),
+        (r"\bforwarden\b", "forward", "han"),
+        (r"\bMålvakten\b", "målvakt", "Spelaren"),
+        (r"\bmålvakten\b", "målvakt", "spelaren"),
+    ]
+    for pattern, root_word, replacement in role_replacements:
+        if root_word not in corpus_lower:
+            text = re.sub(pattern, replacement, text)
+
+    # Ta bort eventuella avslutande pepp-rader efter sista punkten
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    bullet_lines = [line for line in lines if line.startswith("•")]
+    if bullet_lines:
+        return "\n\n".join(bullet_lines)
+
+    text = re.sub(r"\n(•\s)", r"\n\n\1", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 def generate_morning_digest(articles, target_date):
     if not GROQ_API_KEY:
         print("Varning: GROQ_API_KEY saknas!")
@@ -140,29 +169,28 @@ def generate_morning_digest(articles, target_date):
     shl_str = ", ".join(SHL_CLUBS)
     ha_str = ", ".join(HA_CLUBS)
 
-    prompt = f"""Du är redaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan (säsongen 2026/2027).
-Det är {weekday_name} morgon och du ska skriva en luftig, koncis och skarp morgonbriefing över gårdagens viktigaste hockeynyheter ({date_label}).
+    prompt = f"""Du är sportredaktör för en initierad svensk hockey-Discord som följer SHL och HockeyAllsvenskan (säsongen 2026/2027).
+Det är {weekday_name} morgon och du ska skriva en superkoncis, faktatrogen och lättläst morgonbriefing över gårdagens viktigaste hockeynyheter ({date_label}).
 
 AKTUELL SERIEINDELNING 2026/2027 (FÖLJ DENNA STRIKT):
 - SHL-lag (14 st): {shl_str}
 - HockeyAllsvenskan-lag (14 st): {ha_str}
-(Observera särskilt att Björklöven spelar i SHL, medan Leksand och MoDo spelar i HockeyAllsvenskan.)
+(Björklöven spelar i SHL. Leksand och MoDo spelar i HockeyAllsvenskan.)
 
 UPPGIFT:
-1. Välj ut de **3 till 4 viktigaste händelserna** från gårdagen (t.ex. tunga matchresultat, skadebesked, avstängningar, het tränar-/spelardebatt, krismöten eller stora övergångar).
+1. Välj ut de **3 till 4 viktigaste händelserna** från gårdagen (t.ex. tunga matchresultat, skadebesked, avstängningar, het debatt eller stora övergångar).
 2. Ratta bort kändisskvaller, relationsnyheter och tunna klickbeten.
-3. Formatera texten så den är extremt lättläst i Discord (både dator och mobil):
-   - Ingen lång hälsningsfras i början – gå rakt på punkterna.
-   - Separera varje nyhet med en **tomrad** (`\\n\\n`) så att det blir luftigt.
-   - Varje punkt ska följa exakt detta mönster:
-     `• **Kort kärnfull rubrik (Liga)** – 1–2 korta, rappa meningar med det viktigaste.`
-     (Exempel: `• **Skadesmäll i Skellefteå (SHL)** – Sex spelare missar matchen och Pontus Johansson blir borta resten av året.`)
-   - Avsluta efter en tomrad med max 1 kort, naturlig rad anpassad för att det är {weekday_name} idag (skriv aldrig "i helgen" mitt i veckan).
+3. Formatera texten exakt så här (inga hälsningsfraser och INGEN avslutande pepp-mening som "Lycka till på isen"):
+   - Endast punktlistor separerade med tomrad (`\\n\\n`).
+   - Varje punkt ska följa mönstret:
+     `• **Kort kärnfull rubrik (Liga)** – 1–2 korta, knivskarpa meningar.`
 
-STRIKTA FAKTARELGER:
-- Placera ALDRIG ett lag i fel liga – utgå uteslutande från serielistorna ovan.
-- Gissa ALDRIG en spelares position (t.ex. "målvakten", "försvararen", "forwarden") om positionen inte står bokstavligen i underlaget – skriv bara spelarens namn.
-- Använd idiomatisk svenska utan konstiga ordval (som "förband") och utan länkar.
+STRIKTA FAKTARELGER (FÅR ALDRIG BRYTAS):
+- **Ändra aldrig tidsramar eller fakta:** Om källan säger "borta året ut", skriv "borta året ut" – skriv ALDRIG "missar resten av säsongen".
+- **Skilj på rykte och klart:** Om en spelare bara förhandlar eller ryktas till en klubb, skriv det tydligt i rubriken (t.ex. `• **Björklöven jagar Maxime Fortier (SHL)** – ...`), aldrig som att det redan är klart.
+- **Gissa ALDRIG spelarpositioner:** Skriv ALDRIG "försvararen", "backen", "forwarden" eller "målvakten" om ordet inte står bokstavligen i underlaget – använd spelarens namn eller "han".
+- **Rätt liga:** Kontrollera alltid mot listorna ovan så inget lag hamnar i fel liga.
+- Inga länkar i texten.
 
 Svara ENDAST med giltig JSON i exakt detta format:
 {{"should_post": true, "digest_text": "• **Rubrik 1 (SHL)** – Text...\\n\\n• **Rubrik 2 (HockeyAllsvenskan)** – Text..."}}
@@ -181,7 +209,7 @@ Gårdagens artiklar ({date_label}):
     payload = {
         "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.35,
+        "temperature": 0.15,
         "response_format": {"type": "json_object"},
     }
 
@@ -195,11 +223,9 @@ Gårdagens artiklar ({date_label}):
             print("AI bedömde att gårdagen hade för få tunga nyheter.")
             return None
         text = parsed.get("digest_text", "").strip()
-        text = re.sub(r"https?://\S+", "", text).strip()
-        # Säkerställ luftiga radbrytningar mellan punkter om modellen bara satte enkel radbrytning
-        text = re.sub(r"\n(•\s)", r"\n\n\1", text)
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        return text or None
+        if not text:
+            return None
+        return sanitize_digest_text(text, articles_block)
     except Exception as exc:
         print(f"Groq-fel vid morgonbriefing: {exc}")
         return None
