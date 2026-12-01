@@ -63,6 +63,9 @@ def clean_text(raw):
     txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
     txt = re.sub(r"\.\.\.+", "…", txt)
     txt = re.sub(r"\s+([.,!?])", r"\1", txt)
+    # Rätta vanliga tidningsslarvfel deterministiskt
+    txt = re.sub(r"\bNu är det ([A-ZÅÄÖ][a-zåäö]+)", r"Nu är \1", txt)
+    txt = re.sub(r"\bNu är den ([A-ZÅÄÖ][a-zåäö]+)", r"Nu är \1", txt)
     return re.sub(r"\s+", " ", txt).strip()
 
 
@@ -119,6 +122,24 @@ def collect_yesterdays_articles(target_date):
     return articles
 
 
+def preserve_original_proper_nouns(text, orig_title, orig_summary):
+    """Återställer egennamn om AI:n råkade 'rättstava' ett riktigt för-/efternamn (t.ex. Tristen -> Tristan)."""
+    orig_full = f"{orig_title} {orig_summary}"
+    orig_caps = re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_full)
+    orig_set = set(orig_caps)
+
+    def repl(match):
+        word = match.group(0)
+        if word in orig_set:
+            return word
+        for orig_w in orig_caps:
+            if len(orig_w) == len(word) and sum(a != b for a, b in zip(orig_w, word)) == 1:
+                return orig_w
+        return word
+
+    return re.sub(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", repl, text)
+
+
 def select_and_proofread_with_ai(articles):
     if not GROQ_API_KEY:
         print("Varning: GROQ_API_KEY saknas!")
@@ -131,23 +152,25 @@ def select_and_proofread_with_ai(articles):
     )
 
     prompt = f"""Du är sportredaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan.
-Din uppgift är att välja ut de **4 viktigaste nyhetsartiklarna** från listan nedan (eller 3 om färre är riktigt bra) och enbart rättstava uppenbara slarvfel i rubrik/ingress.
+Din uppgift är att välja ut de **4 viktigaste nyhetsartiklarna** från listan nedan (eller 3 om färre är riktigt bra) och enbart rätta grammatiska slarvfel i rubrik/ingress.
 
-URVAL:
-- Prioritera tunga skadebesked, avstängningar, tränarbyten, stora övergångar/slutförhandlingar, viktiga matchresultat eller het sportslig debatt.
-- Undvik dubbletter om samma händelse (välj den artikel med tydligast ingress).
-- Ratta bort kändisskvaller, relationsnyheter och tunna klickbeten.
+URVALSORDNING:
+1. Prioritera i första hand **sportsliga händelser**: matchresultat/vändningar, skadebesked, avstängningar, disciplinärenden, formkriser, tabelläge och heta utspel.
+2. Ta bara med övergångar, rykten eller tränarbyten om det inte finns 4 starka sportsliga nyheter ovan (eftersom en separat transferbot redan postar övergångar).
+3. Undvik dubbletter om samma händelse (välj den artikel med tydligast ingress).
+4. Ratta alltid bort kändisskvaller, relationsnyheter och tunna klickbeten.
 
 KORREKTURREGEL (MYCKET VIKTIGT):
 - Behåll originaltexten i rubrik och ingress i princip ordagrant.
-- Du får ENDAST rätta rena stavfel, saknade ord eller grammatiska slarvfel från tidningen (t.ex. "Nu är den Mikael" -> "Nu är Mikael").
+- **RÖR ALDRIG PERSONNAMN OCH KLUBBNAMN:** Ändra aldrig stavningen på något namn (t.ex. "Tristen" får ALDRIG ändras till "Tristan").
+- Du får ENDAST rätta uppenbara grammatiska slarvfel i vanliga svenska ord (t.ex. "Nu är det Mikael" -> "Nu är Mikael").
 - Du får ALDRIG korta ner, omformulera, lägga till fakta, ändra tidsramar ("året ut" måste förbli "året ut") eller gissa spelarroller.
 
 Svara ENDAST med giltig JSON i exakt detta format:
 {{
   "items": [
-    {{"index": 0, "title": "Rättstavad rubrik", "summary": "Rättstavad ingress"}},
-    {{"index": 3, "title": "Rättstavad rubrik", "summary": "Rättstavad ingress"}}
+    {{"index": 0, "title": "Korrekturläst rubrik", "summary": "Korrekturläst ingress"}},
+    {{"index": 3, "title": "Korrekturläst rubrik", "summary": "Korrekturläst ingress"}}
   ]
 }}
 (Om färre än 2 vettiga artiklar finns, svara {{"items": []}}.)
@@ -182,8 +205,14 @@ Artiklar:
             if isinstance(idx, int) and 0 <= idx < len(pool) and idx not in used:
                 used.add(idx)
                 orig = pool[idx]
-                title = clean_text(item.get("title") or orig["title"]).rstrip(".")
-                summary = clean_text(item.get("summary") or orig["summary"])
+                raw_title = item.get("title") or orig["title"]
+                raw_summary = item.get("summary") or orig["summary"]
+                title = preserve_original_proper_nouns(
+                    clean_text(raw_title), orig["title"], orig["summary"]
+                ).rstrip(".")
+                summary = preserve_original_proper_nouns(
+                    clean_text(raw_summary), orig["title"], orig["summary"]
+                )
                 chosen.append({"title": title, "summary": summary})
         return chosen[:4]
     except Exception as exc:
