@@ -62,6 +62,7 @@ def clean_text(raw):
     txt = html.unescape(re.sub(r"<[^>]+>", " ", str(raw or "")))
     txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
     txt = re.sub(r"\.\.\.+", "…", txt)
+    txt = re.sub(r"\s+([.,!?])", r"\1", txt)
     return re.sub(r"\s+", " ", txt).strip()
 
 
@@ -83,21 +84,6 @@ def is_relevant_league_article(title, summary):
         or "shl" in combined
         or "hockeyallsvenskan" in combined
     )
-
-
-def detect_league(title, summary):
-    combined = f"{title} {summary}".lower()
-    in_shl = any(re.search(rf"(?<!\w){re.escape(c.lower())}(?!\w)", combined) for c in SHL_CLUBS)
-    in_ha = any(re.search(rf"(?<!\w){re.escape(c.lower())}(?!\w)", combined) for c in HA_CLUBS)
-    if in_shl and not in_ha:
-        return "SHL"
-    if in_ha and not in_shl:
-        return "HockeyAllsvenskan"
-    if "hockeyallsvenskan" in combined and "shl" not in combined:
-        return "HockeyAllsvenskan"
-    if "shl" in combined and "hockeyallsvenskan" not in combined:
-        return "SHL"
-    return ""
 
 
 def collect_yesterdays_articles(target_date):
@@ -128,34 +114,43 @@ def collect_yesterdays_articles(target_date):
                     "title": title,
                     "summary": summary,
                     "link": link,
-                    "league": detect_league(title, summary),
                 })
 
     return articles
 
 
-def select_top_articles_with_ai(articles):
+def select_and_proofread_with_ai(articles):
     if not GROQ_API_KEY:
         print("Varning: GROQ_API_KEY saknas!")
         return []
 
     pool = articles[:25]
     articles_block = "\n\n".join(
-        f"[{i}] ({a['source']}) {a['title']}\nIngress: {a['summary'][:350]}"
+        f"[{i}] ({a['source']}) Rubrik: {a['title']}\nIngress: {a['summary'][:360]}"
         for i, a in enumerate(pool)
     )
 
     prompt = f"""Du är sportredaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan.
-Din ENDA uppgift är att välja ut index-numren för de **4 viktigaste och mest läsvärda nyhetsartiklarna** från listan nedan (eller 3 om färre är riktigt bra).
+Din uppgift är att välja ut de **4 viktigaste nyhetsartiklarna** från listan nedan (eller 3 om färre är riktigt bra) och enbart rättstava uppenbara slarvfel i rubrik/ingress.
 
-PRIORITERA:
-- Tunga skadebesked, avstängningar, tränarbyten, stora övergångar/slutförhandlingar, viktiga matchresultat eller het sportslig debatt.
-- Undvik dubbletter om samma händelse (välj den artikel som har tydligast och mest informativ ingress).
+URVAL:
+- Prioritera tunga skadebesked, avstängningar, tränarbyten, stora övergångar/slutförhandlingar, viktiga matchresultat eller het sportslig debatt.
+- Undvik dubbletter om samma händelse (välj den artikel med tydligast ingress).
 - Ratta bort kändisskvaller, relationsnyheter och tunna klickbeten.
 
+KORREKTURREGEL (MYCKET VIKTIGT):
+- Behåll originaltexten i rubrik och ingress i princip ordagrant.
+- Du får ENDAST rätta rena stavfel, saknade ord eller grammatiska slarvfel från tidningen (t.ex. "Nu är den Mikael" -> "Nu är Mikael").
+- Du får ALDRIG korta ner, omformulera, lägga till fakta, ändra tidsramar ("året ut" måste förbli "året ut") eller gissa spelarroller.
+
 Svara ENDAST med giltig JSON i exakt detta format:
-{{"selected_indices": [0, 3, 5, 8]}}
-(Om färre än 2 vettiga artiklar finns, svara {{"selected_indices": []}}.)
+{{
+  "items": [
+    {{"index": 0, "title": "Rättstavad rubrik", "summary": "Rättstavad ingress"}},
+    {{"index": 3, "title": "Rättstavad rubrik", "summary": "Rättstavad ingress"}}
+  ]
+}}
+(Om färre än 2 vettiga artiklar finns, svara {{"items": []}}.)
 
 Artiklar:
 {articles_block}
@@ -179,31 +174,34 @@ Artiklar:
             print(f"Groq HTTP {r.status_code}: {r.text[:300]}")
             return []
         parsed = json.loads(r.json()["choices"][0]["message"]["content"])
-        indices = parsed.get("selected_indices", [])
+        raw_items = parsed.get("items", [])
         chosen = []
         used = set()
-        for idx in indices:
+        for item in raw_items:
+            idx = item.get("index")
             if isinstance(idx, int) and 0 <= idx < len(pool) and idx not in used:
                 used.add(idx)
-                chosen.append(pool[idx])
+                orig = pool[idx]
+                title = clean_text(item.get("title") or orig["title"]).rstrip(".")
+                summary = clean_text(item.get("summary") or orig["summary"])
+                chosen.append({"title": title, "summary": summary})
         return chosen[:4]
     except Exception as exc:
-        print(f"Groq-fel vid urval: {exc}")
+        print(f"Groq-fel vid urval/korrektur: {exc}")
         return []
 
 
-def format_digest_from_sources(chosen_articles):
+def format_digest(chosen_items):
     blocks = []
-    for art in chosen_articles:
-        title = art["title"].rstrip(".")
-        league_tag = f" ({art['league']})" if art["league"] else ""
-        body = art["summary"].strip()
+    for item in chosen_items:
+        title = item["title"]
+        body = item["summary"]
         if len(body) > 360:
             body = body[:357].rsplit(" ", 1)[0] + "…"
         if body:
-            blocks.append(f"• **{title}{league_tag}**\n{body}")
+            blocks.append(f"• **{title}**\n{body}")
         else:
-            blocks.append(f"• **{title}{league_tag}**")
+            blocks.append(f"• **{title}**")
     return "\n\n".join(blocks)
 
 
@@ -244,12 +242,12 @@ def run():
         print("För få artiklar från gårdagen för att skapa en morgonbriefing.")
         return
 
-    chosen = select_top_articles_with_ai(articles)
+    chosen = select_and_proofread_with_ai(articles)
     if len(chosen) < 2:
         print("AI hittade för få tunga nyheter.")
         return
 
-    digest = format_digest_from_sources(chosen)
+    digest = format_digest(chosen)
     post_digest_embed(digest, yesterday)
     state["last_posted_for_date"] = yesterday_str
     save_state(state)
