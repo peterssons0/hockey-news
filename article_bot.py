@@ -8,7 +8,7 @@ import requests
 import feedparser
 
 WEBHOOK_URL = os.environ.get("DISCORD_NEWS_WEBHOOK_URL")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN")
 DISCORD_CHANNEL_ID = os.environ.get("DISCORD_CHANNEL_ID")
 SEEN_FILE = "seen_articles.json"
@@ -128,11 +128,11 @@ def last_message_is_bot():
         return False
 
 
-def rewrite_with_gemini(source, title, summary, link):
+def rewrite_with_ai(source, title, summary, link):
     cleaned = clean_text(summary)
     fallback = f"{cleaned}\n{link}"
-    if not GEMINI_API_KEY:
-        print("Varning: GEMINI_API_KEY saknas, använder fallback.")
+    if not GROQ_API_KEY:
+        print("Varning: GROQ_API_KEY saknas, använder fallback.")
         return fallback
 
     prompt = (
@@ -145,23 +145,28 @@ def rewrite_with_gemini(source, title, summary, link):
         f"Underlag: {cleaned}"
     )
 
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    )
-    payload = {"contents": [{"parts": [{"text": prompt}]}]}
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": "openai/gpt-oss-120b",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.7,
+    }
 
     try:
-        r = requests.post(url, json=payload, timeout=20)
+        r = requests.post(url, headers=headers, json=payload, timeout=20)
         if not r.ok:
-            print(f"Gemini HTTP {r.status_code}: {r.text[:300]}")
+            print(f"Groq HTTP {r.status_code}: {r.text[:300]}")
             return fallback
         data = r.json()
-        text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        text = data["choices"][0]["message"]["content"].strip()
         text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
         return f"{text}\n{link}"
     except Exception as exc:
-        print(f"Gemini-fel, använder fallback: {exc}")
+        print(f"Groq-fel, använder fallback: {exc}")
         return fallback
 
 
@@ -219,7 +224,7 @@ def run():
     elif state["count"] < MAX_POSTS_PER_DAY and candidates:
         candidates.sort(key=lambda x: x["score"], reverse=True)
         best = candidates[0]
-        msg = rewrite_with_gemini(best["source"], best["title"], best["summary"], best["link"])
+        msg = rewrite_with_ai(best["source"], best["title"], best["summary"], best["link"])
         post_to_channel(msg)
         state["count"] += 1
         print(f"Postade ({state['count']}/{MAX_POSTS_PER_DAY}): {best['title']}")
