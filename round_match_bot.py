@@ -559,6 +559,7 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
 
 
 def _pick_groq_model(preferred_model: str) -> str:
+    blocked_substrings = ("guard", "whisper", "playai", "tts", "embedding")
     if not GROQ_API_KEY:
         return preferred_model
     try:
@@ -569,13 +570,19 @@ def _pick_groq_model(preferred_model: str) -> str:
         )
         if not r.ok:
             return preferred_model
-        models = [m.get("id", "") for m in r.json().get("data", []) if m.get("id")]
-        if preferred_model in models:
+        raw_models = [m.get("id", "") for m in r.json().get("data", []) if m.get("id")]
+        chat_models = [
+            m for m in raw_models
+            if not any(b in m.lower() for b in blocked_substrings)
+        ]
+        if not chat_models:
             return preferred_model
-        for candidate in models:
-            if any(k in candidate.lower() for k in ("llama", "qwen", "gemma", "mistral")):
+        if preferred_model in chat_models:
+            return preferred_model
+        for candidate in chat_models:
+            if any(k in candidate.lower() for k in ("llama-3.3", "llama-3.1", "llama", "qwen", "mistral", "gemma")):
                 return candidate
-        return models[0] if models else preferred_model
+        return chat_models[0]
     except Exception:
         return preferred_model
 
