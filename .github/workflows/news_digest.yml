@@ -2,7 +2,7 @@ name: Hockey Snackis Digest
 
 on:
   schedule:
-    # ~14:00, 17:00 och 20:00 svensk vintertid (UTC+1)
+    # Varje timme kl. 10:17–22:17 svensk vintertid (09:17–21:17 UTC)
     - cron: '17 9-21 * * *'
   workflow_dispatch:
 
@@ -32,6 +32,8 @@ jobs:
         env:
           DISCORD_NEWS_WEBHOOK_URL: ${{ secrets.DISCORD_NEWS_WEBHOOK_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
         run: python article_bot.py
 
       - name: Spara historik (seen_articles.json)
