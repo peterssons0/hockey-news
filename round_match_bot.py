@@ -92,6 +92,8 @@ def clean_generated_text(text):
     )
     text = re.sub(r"\b(Expressen Hockey|Hockeysverige)\b", "", text, flags=re.I)
     text = re.sub(r"\bhög självförtroende\b", "högt självförtroende", text, flags=re.I)
+    text = re.sub(r"\bslarvfallen\b", "slarvfelen", text, flags=re.I)
+    text = re.sub(r"\bden öppna spelzonen\b", "mittzonen", text, flags=re.I)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
@@ -403,9 +405,17 @@ def fetch_scoring_leaders(scoring_url):
     headers = {"User-Agent": "Mozilla/5.0"}
 
     try:
-        r = requests.get(scoring_url, headers=headers, timeout=20)
-        r.raise_for_status()
-        soup = BeautifulSoup(r.text, "html.parser")
+        try:
+            from curl_cffi import requests as cffi_requests
+            r = cffi_requests.get(scoring_url, impersonate="chrome", timeout=20)
+            r.raise_for_status()
+            html_text = r.text
+        except Exception:
+            r = requests.get(scoring_url, headers=headers, timeout=20)
+            r.raise_for_status()
+            html_text = r.text
+
+        soup = BeautifulSoup(html_text, "html.parser")
 
         for tr in soup.select("table tr"):
             cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
@@ -639,14 +649,21 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     away_short = short_team_name(match["away"])
     league = match["league"]
 
-    quotes_block = (
-        "\n".join(f"- {q['title']}: {q['summary']}" for q in quotes)
-        if quotes
-        else "Inga specifika nyheter hittades."
-    )
+    facts_lines = [
+        f"- Hemmalag: {home_short} ({home_stat_obj['summary'] or 'tabellinfo saknas'})",
+        f"- Bortalag: {away_short} ({away_stat_obj['summary'] or 'tabellinfo saknas'})",
+    ]
+    if home_leaders:
+        facts_lines.append(f"- Poängspelare {home_short}: {', '.join(home_leaders)}")
+    if away_leaders:
+        facts_lines.append(f"- Poängspelare {away_short}: {', '.join(away_leaders)}")
+    if quotes:
+        quotes_block = "\n".join(f"- {q['title']}: {q['summary']}" for q in quotes)
+        facts_lines.append(f"- Bakgrundsnotiser:\n{quotes_block}")
+    else:
+        quotes_block = ""
 
-    leaders_home_str = ", ".join(home_leaders) if home_leaders else "Inga hämtade"
-    leaders_away_str = ", ".join(away_leaders) if away_leaders else "Inga hämtade"
+    facts_str = "\n".join(facts_lines)
 
     second_heading = (
         "**Nyckelspelare & formkoll**"
@@ -655,21 +672,19 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     )
 
     system_msg = (
-        "Du är en rutinerad svensk hockeyskribent som skriver korta, skarpa och idiomatiskt felfria "
-        "inför-matchen-texter på svenska. Du skriver aldrig källhänvisningar som 'Enligt Expressen' "
-        "eller 'Enligt Hockeysverige', hittar aldrig på fakta som inte finns i underlaget och undviker "
-        "tomma sportklyschor och logiska motsägelser."
+        "Du är en rutinerad svensk hockeyskribent. Du skriver korta, sakliga och idiomatiskt felfria "
+        "inför-matchen-texter på svenska. Du hittar aldrig på fakta som saknas under FAKTA, skriver aldrig "
+        "tidningsnamn och använder bara riktig svensk hockeyterminologi."
     )
 
     prompt = (
-        f"Skriv en kort inför-matchen-text (100–135 ord) inför {home_short} – {away_short} "
+        f"Skriv en kort inför-matchen-text (95–125 ord) inför {home_short} – {away_short} "
         f"i {league} ({match['start_time']}).\n\n"
         "KRAV:\n"
         "1. Nämn ALDRIG tidningar eller nyhetssajter.\n"
-        "2. Hitta inte på statistik, skott, powerplay eller spelarroller som saknas under FAKTA.\n"
-        "3. Se till att resonemanget hänger ihop logiskt – t.ex. gynnar tät defensiv underifrånläget "
-        "och straffar favoriterna om de slarvar.\n"
-        "4. Skriv rak, naturlig journalistik utan klyschor som 'segertåg' eller 'hög självförtroende'.\n"
+        "2. Hitta inte på statistik, skador eller påståenden om spelare som inte nämns under FAKTA.\n"
+        "3. Använd riktig svensk hockeyterminologi (skriv t.ex. mittzonen, inte 'öppna spelzonen' eller 'Nybros mittzon').\n"
+        "4. Skriv korta, naturliga meningar utan upprepningar.\n"
         "5. Använd korrekt svensk genitiv (t.ex. 'AIK:s', 'Skellefteå AIK:s').\n\n"
         "STILEXEMPEL:\n"
         "**Omgångens match (SHL): Skellefteå AIK – HV71 (2026-11-28 19:00)** 🏒\n\n"
@@ -686,12 +701,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         "**Läget i tabellen**\n"
         f"{second_heading}\n"
         "**Matchen i matchen**\n\n"
-        "FAKTA:\n"
-        f"- Hemmalag: {home_short} ({home_stat_obj['summary'] or 'tabellinfo saknas'})\n"
-        f"- Bortalag: {away_short} ({away_stat_obj['summary'] or 'tabellinfo saknas'})\n"
-        f"- Poängspelare {home_short}: {leaders_home_str}\n"
-        f"- Poängspelare {away_short}: {leaders_away_str}\n"
-        f"- Bakgrundsnotiser: {quotes_block}"
+        f"FAKTA:\n{facts_str}"
     )
 
     model_name = _pick_groq_model("llama-3.3-70b-versatile")
@@ -706,7 +716,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
             {"role": "system", "content": system_msg},
             {"role": "user", "content": prompt},
         ],
-        "temperature": 0.35,
+        "temperature": 0.3,
     }
 
     try:
@@ -719,7 +729,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         text = clean_generated_text(text)
         text = preserve_original_proper_nouns(
             text,
-            f"{home_short} {away_short} {leaders_home_str} {leaders_away_str} {quotes_block}",
+            f"{home_short} {away_short} {' '.join(home_leaders)} {' '.join(away_leaders)} {quotes_block}",
         )
         print(f"Genererade matchanalys med Groq ({model_name}).")
         return text
