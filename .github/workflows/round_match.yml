@@ -2,7 +2,8 @@ name: Round Match Reflection
 
 on:
   schedule:
-    - cron: "0 10-20 * * *"
+    # Var 15:e minut kl. 10:00–21:45 svensk vintertid (09:00–20:45 UTC)
+    - cron: "*/15 9-20 * * *"
   workflow_dispatch:
 
 permissions:
