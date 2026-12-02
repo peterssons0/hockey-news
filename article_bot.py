@@ -11,13 +11,12 @@ import feedparser
 
 WEBHOOK_URL = os.environ.get("DISCORD_NEWS_WEBHOOK_URL")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
-DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN")
-DISCORD_CHANNEL_ID = os.environ.get("DISCORD_CHANNEL_ID")
 SEEN_FILE = "seen_articles.json"
 STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 
-MAX_POSTS_PER_DAY = 3
+MAX_POSTS_PER_DAY = 2
 COOLDOWN_MINUTES = 150
+LOOKBACK_HOURS = 14
 
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
@@ -35,8 +34,6 @@ HA_CLUBS = [
     "Västerås", "Nybro", "Kalmar", "Almtuna", "Östersund", "Oskarshamn",
     "Vimmerby", "Visby/Roma", "Tingsryd",
 ]
-
-ALL_CLUBS = SHL_CLUBS + HA_CLUBS
 
 SKIP_TRANSFER_COACH_WORDS = [
     "klar för", "värvar", "rykte", "ryktas", "lämnar", "bryter",
@@ -169,26 +166,6 @@ def preserve_original_proper_nouns(text, orig_title, orig_summary):
     return re.sub(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", repl, text)
 
 
-def last_message_is_bot():
-    if not DISCORD_BOT_TOKEN or not DISCORD_CHANNEL_ID:
-        return False
-    url = f"https://discord.com/api/v10/channels/{DISCORD_CHANNEL_ID}/messages?limit=1"
-    headers = {"Authorization": f"Bot {DISCORD_BOT_TOKEN}"}
-    try:
-        r = requests.get(url, headers=headers, timeout=15)
-        if not r.ok:
-            print(f"Kunde inte läsa senaste kanalmeddelandet ({r.status_code}).")
-            return False
-        messages = r.json()
-        if not messages:
-            return False
-        author = messages[0].get("author", {})
-        return bool(author.get("bot")) or "webhook_id" in messages[0]
-    except Exception as exc:
-        print(f"Fel vid koll av senaste kanalmeddelande: {exc}")
-        return False
-
-
 def cooldown_active(last_post_at_str, now_dt):
     if not last_post_at_str:
         return False
@@ -226,7 +203,7 @@ AKTUELL SERIEINDELNING 2026/2027 (FÖLJ DENNA STRIKT):
 - HockeyAllsvenskan-lag (14 st): {ha_str}
 (Björklöven spelar i SHL. Leksand och MoDo spelar i HockeyAllsvenskan.)
 
-Nedan får du nya artiklar. Din uppgift är att välja ut DEN MEST INTRESSANTA OCH RELEVANTA hockeynyheten att posta – eller svara med chosen_index = -1 om INGEN artikel håller måttet.
+Nedan får du artiklar från dagen. Din uppgift är att välja ut DEN MEST INTRESSANTA OCH RELEVANTA hockeynyheten att posta – eller svara med chosen_index = -1 om INGEN artikel håller måttet.
 
 VAD SOM RÄKNAS SOM VIKTIGT & LÄSVÄRT:
 - Skadebesked, tunga avbräck eller viktiga comebacker.
@@ -321,7 +298,7 @@ def run():
         state["count"] = 0
 
     first_run = len(state["urls"]) == 0
-    cutoff = now_dt - timedelta(hours=24)
+    cutoff = now_dt - timedelta(hours=LOOKBACK_HOURS)
     per_source = {f["source"]: [] for f in RSS_FEEDS}
     seen_titles = set()
     state_changed = False
@@ -383,14 +360,12 @@ def run():
 
     if first_run:
         print("Första körningen klar: befintliga artiklar sparade som baslinje.")
-    elif last_message_is_bot():
-        print("Senaste meddelandet i kanalen är redan från bot/webhook – väntar på svar innan nästa post.")
     elif state["count"] >= MAX_POSTS_PER_DAY:
         print(f"Dagstaket ({MAX_POSTS_PER_DAY}) nått för idag.")
     elif cooldown_active(state.get("last_post_at", ""), now_dt):
         pass
     elif candidates:
-        print(f"Hittade {len(candidates)} osedda snackiskandidater.")
+        print(f"Hittade {len(candidates)} osedda snackiskandidater från senaste {LOOKBACK_HOURS} timmarna.")
         result = pick_and_write_with_ai(candidates)
         if result and post_to_channel(result["message"]):
             state["urls"].add(result["url_id"])
