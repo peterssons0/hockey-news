@@ -73,15 +73,17 @@ def clean_text(raw):
     return re.sub(r"\s+", " ", txt).strip()
 
 
-def is_paywall_teaser(title, summary):
-    """Filtrerar bort låsta plus-artiklar (✓) och rena speltips/reklamartiklar."""
+def is_filtered_out(title, summary, link):
+    """Filtrerar bort låsta plus-artiklar (✓), speltips/rekar och tunna texter."""
     combined = f"{title} {summary}"
-    lowered = combined.lower()
+    lowered = f"{combined} {link}".lower()
     if "✓" in combined or "✔" in combined:
         return True
     if any(w in lowered for w in [
         "systemförslag", "stryktipset", "powerplay-tips",
         "bomben-tips", "svenska spel", "speltips", "oddset",
+        "/speltips/", "bara kan sluta på ett sätt enligt mig",
+        "kvällens rek", "dagens dubbel", "målsnålt", "över/under",
     ]):
         return True
     if len(summary.strip()) < 45:
@@ -142,7 +144,7 @@ def collect_recent_articles(sent_links, hours_back=30):
             if not title or not link or link in sent_set:
                 continue
 
-            if is_paywall_teaser(title, summary):
+            if is_filtered_out(title, summary, link):
                 continue
 
             sig = re.sub(r"[^a-zåäö0-9]", "", title.lower())[:35]
@@ -198,24 +200,23 @@ def select_and_proofread_with_ai(articles):
     )
 
     prompt = f"""Du är sportredaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan.
-Din uppgift är att välja ut **2 till 4 unika, rena hockeynyheter** från listan nedan (hellre 2–3 vassa nyheter än att fylla ut med svaga) och enbart rätta grammatiska slarvfel i rubrik/ingress.
+Din uppgift är att välja ut **2 till 4 unika, rena nyhetsartiklar** från listan nedan (hellre 2–3 vassa nyheter än att fylla ut med svaga) och polera språket i rubrik och sammanfattning så det flyter naturligt på svenska.
 
 STRIKTA URVALSREGLER:
 1. **ALDRIG SAMMA HÄNDELSE TVÅ GÅNGER:** Om flera artiklar handlar om samma tränarbyte, samma match eller samma spelare, välj ENDAST den bästa och hoppa över resten. Sätt ett kort `topic_key` (t.ex. `"djurgarden_tranare"`, `"aik_skada"`) — varje `topic_key` får bara förekomma en gång.
-2. **NOLL SKVALLER & SPELTIPS:** Välj ALDRIG artiklar om kärlek, relationer, fest, privatliv, speltips/odds eller klickbeten — även om det innebär att du bara väljer 2 artiklar totalt.
+2. **NOLL SKVALLER, SPELTIPS ELLER KRÖNIKOR:** Välj ALDRIG artiklar om kärlek, relationer, fest, privatliv, speltips/odds eller personliga matchtips ("enligt mig") — även om det innebär att du bara väljer 2 artiklar totalt.
 3. **SPRIDNING & HOCKEYALLSVENSKAN:** Blanda mellan olika klubbar och försök få med minst 1–2 artiklar märkta `[HockeyAllsvenskan]` när det finns bra sportsliga nyheter därifrån (skador, värvningar, formkriser, matchresultat).
 
-KORREKTURREGEL (MYCKET VIKTIGT):
-- Behåll originaltexten i rubrik och ingress i princip ordagrant.
+SPRÅK- & FAKTA-REGEL (MYCKET VIKTIGT):
+- Skriv **2–3 korta, flytande och grammatiskt korrekta meningar** på ren svenska baserat ENBART på fakta som står i rubrik och ingress. Rätta eventuella trasiga meningar (t.ex. "Tisdagen klev därmed" -> "På tisdagen klev").
 - **RÖR ALDRIG PERSONNAMN OCH KLUBBNAMN:** Ändra aldrig stavningen på något namn (t.ex. "Tristen" får ALDRIG ändras till "Tristan").
-- Du får ENDAST rätta uppenbara grammatiska slarvfel i vanliga svenska ord (t.ex. "Nu är det Mikael" -> "Nu är Mikael").
-- Du får ALDRIG korta ner, omformulera, lägga till fakta, ändra tidsramar ("året ut" måste förbli "året ut") eller gissa spelarroller.
+- **HITTA ALDRIG PÅ FAKTA:** Lägg inte till något som inte står i texten, ändra inte tidsramar ("året ut" måste förbli "året ut") och gissa inga spelarroller.
 
 Svara ENDAST med giltig JSON i exakt detta format:
 {{
   "items": [
-    {{"index": 0, "topic_key": "djurgarden_tranare", "title": "Korrekturläst rubrik", "summary": "Korrekturläst ingress"}},
-    {{"index": 4, "topic_key": "aik_skada", "title": "Korrekturläst rubrik", "summary": "Korrekturläst ingress"}}
+    {{"index": 0, "topic_key": "djurgarden_tranare", "title": "Rubrik", "summary": "Snyggt skriven sammanfattning"}},
+    {{"index": 4, "topic_key": "aik_skada", "title": "Rubrik", "summary": "Snyggt skriven sammanfattning"}}
   ]
 }}
 
@@ -231,7 +232,7 @@ Artiklar:
     payload = {
         "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.0,
+        "temperature": 0.1,
         "response_format": {"type": "json_object"},
     }
 
@@ -289,18 +290,18 @@ def format_digest(chosen_items):
     return "\n\n".join(blocks)
 
 
-def post_digest_embed(digest_text, target_date):
+def post_digest_embed(digest_text, today_date):
     if not WEBHOOK_URL:
         print("Varning: DISCORD_NEWS_WEBHOOK_URL saknas!")
         return
 
-    date_label = f"{target_date.day} {SWEDISH_MONTHS[target_date.month]}"
+    date_label = f"{today_date.day} {SWEDISH_MONTHS[today_date.month]}"
     if len(digest_text) > 3900:
         digest_text = digest_text[:3897].rsplit(" ", 1)[0] + "…"
 
     embed = {
         "author": {"name": "☕ MORGONKOLLEN"},
-        "title": f"Gårdagens viktigaste nyheter – {date_label}",
+        "title": f"Senaste dygnets viktigaste nyheter – {date_label}",
         "description": digest_text,
         "color": 3447003,
         "footer": {"text": "Hockeysverige, Expressen Hockey & HockeyNews"},
@@ -312,8 +313,8 @@ def post_digest_embed(digest_text, target_date):
 
 def run():
     state = load_state()
-    today_str = now_stockholm().date().strftime("%Y-%m-%d")
-    yesterday = (now_stockholm() - timedelta(days=1)).date()
+    today = now_stockholm().date()
+    today_str = today.strftime("%Y-%m-%d")
 
     if state.get("last_posted_for_date") == today_str:
         print(f"Morgonbriefing för {today_str} är redan postad.")
@@ -336,7 +337,7 @@ def run():
         used_links = [c["link"] for c in chosen if c.get("link")]
         digest = format_digest(chosen)
 
-    post_digest_embed(digest, yesterday)
+    post_digest_embed(digest, today)
     state["last_posted_for_date"] = today_str
     state["sent_links"] = state.get("sent_links", []) + used_links
     save_state(state)
