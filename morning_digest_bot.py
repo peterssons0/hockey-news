@@ -65,6 +65,7 @@ def save_state(state):
 def clean_text(raw):
     txt = html.unescape(re.sub(r"<[^>]+>", " ", str(raw or "")))
     txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
+    txt = re.sub(r"\s*ANNONS:.*$", "", txt, flags=re.I)
     txt = re.sub(r"\.\.\.+", "…", txt)
     txt = re.sub(r"\s+([.,!?])", r"\1", txt)
     txt = re.sub(r"\bNu är det ([A-ZÅÄÖ][a-zåäö]+)", r"Nu är \1", txt)
@@ -73,9 +74,15 @@ def clean_text(raw):
 
 
 def is_paywall_teaser(title, summary):
-    """Filtrerar bort låsta plus-artiklar som bara består av bocklistor (✓)."""
+    """Filtrerar bort låsta plus-artiklar (✓) och rena speltips/reklamartiklar."""
     combined = f"{title} {summary}"
+    lowered = combined.lower()
     if "✓" in combined or "✔" in combined:
+        return True
+    if any(w in lowered for w in [
+        "systemförslag", "stryktipset", "powerplay-tips",
+        "bomben-tips", "svenska spel", "speltips", "oddset",
+    ]):
         return True
     if len(summary.strip()) < 45:
         return True
@@ -195,7 +202,7 @@ Din uppgift är att välja ut **2 till 4 unika, rena hockeynyheter** från lista
 
 STRIKTA URVALSREGLER:
 1. **ALDRIG SAMMA HÄNDELSE TVÅ GÅNGER:** Om flera artiklar handlar om samma tränarbyte, samma match eller samma spelare, välj ENDAST den bästa och hoppa över resten. Sätt ett kort `topic_key` (t.ex. `"djurgarden_tranare"`, `"aik_skada"`) — varje `topic_key` får bara förekomma en gång.
-2. **NOLL SKVALLER:** Välj ALDRIG artiklar om kärlek, relationer, fest, privatliv eller klickbeten — även om det innebär att du bara väljer 2 artiklar totalt.
+2. **NOLL SKVALLER & SPELTIPS:** Välj ALDRIG artiklar om kärlek, relationer, fest, privatliv, speltips/odds eller klickbeten — även om det innebär att du bara väljer 2 artiklar totalt.
 3. **SPRIDNING & HOCKEYALLSVENSKAN:** Blanda mellan olika klubbar och försök få med minst 1–2 artiklar märkta `[HockeyAllsvenskan]` när det finns bra sportsliga nyheter därifrån (skador, värvningar, formkriser, matchresultat).
 
 KORREKTURREGEL (MYCKET VIKTIGT):
