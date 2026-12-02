@@ -313,12 +313,21 @@ def fetch_team_standings(standings_url):
     headers = {"User-Agent": "Mozilla/5.0"}
 
     try:
-        r = requests.get(standings_url, headers=headers, timeout=20)
-        r.raise_for_status()
-        soup = BeautifulSoup(r.text, "html.parser")
+        try:
+            from curl_cffi import requests as cffi_requests
+            r = cffi_requests.get(standings_url, impersonate="chrome", timeout=20)
+            r.raise_for_status()
+            html_text = r.text
+        except Exception:
+            r = requests.get(standings_url, headers=headers, timeout=20)
+            r.raise_for_status()
+            html_text = r.text
+
+        soup = BeautifulSoup(html_text, "html.parser")
 
         for table in soup.select("table"):
             pts_idx = None
+            gp_idx = None
             for tr in table.select("tr"):
                 row_cells = [
                     clean_text(cell.get_text(" ", strip=True))
@@ -328,10 +337,12 @@ def fetch_team_standings(standings_url):
                     continue
 
                 lower_cells = [c.lower() for c in row_cells]
-                if any(h in ("pts", "poäng", "gp", "sp") for h in lower_cells):
+                if any(h in ("pts", "poäng", "gp", "sp", "games played") for h in lower_cells):
                     for i, h in enumerate(lower_cells):
                         if h in ("pts", "poäng", "points"):
                             pts_idx = i
+                        elif h in ("gp", "sp", "games played"):
+                            gp_idx = i
                     continue
 
                 if not re.match(r"^\d{1,2}$", row_cells[0]):
@@ -345,15 +356,18 @@ def fetch_team_standings(standings_url):
                 after = row_cells[2:]
                 goals_val = next((c.replace(" ", "") for c in after if re.match(r"^\d+\s*:\s*\d+$", c)), "")
 
+                gp_val = None
+                if gp_idx is not None and gp_idx < len(row_cells) and re.match(r"^\d+$", row_cells[gp_idx]):
+                    gp_val = int(row_cells[gp_idx])
+
                 pts_val = None
                 if pts_idx is not None and pts_idx < len(row_cells) and re.match(r"^\d+$", row_cells[pts_idx]):
-                    val = int(row_cells[pts_idx])
-                    if val >= 5:
-                        pts_val = val
+                    pts_val = int(row_cells[pts_idx])
 
                 stats_by_row.append({
                     "team": team_val,
                     "rank": rank_val,
+                    "gp": gp_val,
                     "pts": pts_val,
                     "goals": goals_val,
                 })
@@ -367,18 +381,21 @@ def get_team_stat_obj(team_name, standings_rows):
     for row in standings_rows:
         if text_mentions_team(row["team"], team_name) or text_mentions_team(team_name, row["team"]):
             parts = [f"plats {row['rank']}"]
-            if row["pts"] is not None:
+            if row.get("gp") is not None:
+                parts.append(f"{row['gp']} spelade")
+            if row.get("pts") is not None:
                 parts.append(f"{row['pts']} poäng")
-            if row["goals"]:
+            if row.get("goals"):
                 parts.append(f"målskillnad {row['goals']}")
             return {
                 "found": True,
                 "rank": row["rank"],
-                "pts": row["pts"],
-                "goals": row["goals"],
+                "gp": row.get("gp"),
+                "pts": row.get("pts"),
+                "goals": row.get("goals", ""),
                 "summary": ", ".join(parts),
             }
-    return {"found": False, "rank": None, "pts": None, "goals": "", "summary": ""}
+    return {"found": False, "rank": None, "gp": None, "pts": None, "goals": "", "summary": ""}
 
 
 def fetch_scoring_leaders(scoring_url):
@@ -641,16 +658,17 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         "Du är en rutinerad svensk hockeyskribent som skriver korta, skarpa och idiomatiskt felfria "
         "inför-matchen-texter på svenska. Du skriver aldrig källhänvisningar som 'Enligt Expressen' "
         "eller 'Enligt Hockeysverige', hittar aldrig på fakta som inte finns i underlaget och undviker "
-        "tomma sportklyschor och grammatikfel."
+        "tomma sportklyschor och logiska motsägelser."
     )
 
     prompt = (
-        f"Skriv en kort inför-matchen-text (115–150 ord) inför {home_short} – {away_short} "
+        f"Skriv en kort inför-matchen-text (100–135 ord) inför {home_short} – {away_short} "
         f"i {league} ({match['start_time']}).\n\n"
         "KRAV:\n"
-        "1. Nämn ALDRIG tidningar eller nyhetssajter (inte Expressen, Hockeysverige eller liknande).\n"
-        "2. Hitta inte på statistik, omgångar eller spelarroller som saknas under FAKTA.\n"
-        "3. Håll tabellanalysen logisk (t.ex. plats 10–14 är nedre halvan/bottenstrid, inte mitten).\n"
+        "1. Nämn ALDRIG tidningar eller nyhetssajter.\n"
+        "2. Hitta inte på statistik, skott, powerplay eller spelarroller som saknas under FAKTA.\n"
+        "3. Se till att resonemanget hänger ihop logiskt – t.ex. gynnar tät defensiv underifrånläget "
+        "och straffar favoriterna om de slarvar.\n"
         "4. Skriv rak, naturlig journalistik utan klyschor som 'segertåg' eller 'hög självförtroende'.\n"
         "5. Använd korrekt svensk genitiv (t.ex. 'AIK:s', 'Skellefteå AIK:s').\n\n"
         "STILEXEMPEL:\n"
