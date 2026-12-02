@@ -16,8 +16,7 @@ STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/", "default_league": ""},
     {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/", "default_league": ""},
-    {"source": "HockeyNews SHL", "url": "https://hockeynews.se/rss/ligor/shl", "default_league": "SHL"},
-    {"source": "HockeyNews HA", "url": "https://hockeynews.se/rss/ligor/hockeyallsvenskan", "default_league": "HockeyAllsvenskan"},
+    {"source": "HockeyNews", "url": "https://hockeynews.se/rss", "default_league": ""},
 ]
 
 SHL_CLUBS = [
@@ -30,8 +29,6 @@ HA_CLUBS = [
     "Västerås", "Nybro", "Kalmar", "Almtuna", "Östersund", "Oskarshamn",
     "Vimmerby", "Visby/Roma", "Tingsryd",
 ]
-
-ALL_CLUBS = SHL_CLUBS + HA_CLUBS
 
 HARD_EXCLUDE = [
     "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl", "u18",
@@ -52,11 +49,15 @@ def now_stockholm():
 def load_state():
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {"last_posted_for_date": ""}
+            data = json.load(f)
+            data.setdefault("last_posted_for_date", "")
+            data.setdefault("sent_links", [])
+            return data
+    return {"last_posted_for_date": "", "sent_links": []}
 
 
 def save_state(state):
+    state["sent_links"] = state.get("sent_links", [])[-100:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, ensure_ascii=False)
 
@@ -81,13 +82,12 @@ def is_paywall_teaser(title, summary):
     return False
 
 
-def entry_stockholm_date(entry):
+def entry_stockholm_dt(entry):
     parsed = entry.get("published_parsed") or entry.get("updated_parsed")
     if not parsed:
         return None
     ts = calendar.timegm(parsed)
-    dt = datetime.fromtimestamp(ts, tz=ZoneInfo("UTC")).astimezone(STOCKHOLM_TZ)
-    return dt.date()
+    return datetime.fromtimestamp(ts, tz=ZoneInfo("UTC")).astimezone(STOCKHOLM_TZ)
 
 
 def detect_league_and_relevance(title, summary, link, tags_text, default_league):
@@ -115,22 +115,24 @@ def detect_league_and_relevance(title, summary, link, tags_text, default_league)
     return False, ""
 
 
-def collect_yesterdays_articles(target_date):
+def collect_recent_articles(sent_links, hours_back=30):
+    cutoff = now_stockholm() - timedelta(hours=hours_back)
     articles = []
     seen_titles = set()
+    sent_set = set(sent_links)
 
     for feed_info in RSS_FEEDS:
         feed = feedparser.parse(feed_info["url"])
         for entry in feed.entries[:100]:
-            pub_date = entry_stockholm_date(entry)
-            if pub_date != target_date:
+            pub_dt = entry_stockholm_dt(entry)
+            if not pub_dt or pub_dt < cutoff:
                 continue
 
             title = clean_text(entry.get("title", ""))
             summary = clean_text(entry.get("summary", ""))
             link = entry.get("link", "").strip()
             tags_text = " ".join(t.get("term", "") for t in entry.get("tags", []))
-            if not title or not link:
+            if not title or not link or link in sent_set:
                 continue
 
             if is_paywall_teaser(title, summary):
@@ -192,7 +194,7 @@ def select_and_proofread_with_ai(articles):
 Din uppgift är att välja ut **2 till 4 unika, rena hockeynyheter** från listan nedan (hellre 2–3 vassa nyheter än att fylla ut med svaga) och enbart rätta grammatiska slarvfel i rubrik/ingress.
 
 STRIKTA URVALSREGLER:
-1. **ALDRIG SAMMA HÄNDELSE TVÅ GÅNGER:** Om flera artiklar handlar om samma tränarbyte, samma match eller samma spelare (t.ex. tre artiklar om Djurgårdens nye tränare), välj ENDAST den bästa och hoppa över resten. Sätt ett kort `topic_key` (t.ex. `"djurgarden_tranare"`, `"aik_skada"`) — varje `topic_key` får bara förekomma en gång.
+1. **ALDRIG SAMMA HÄNDELSE TVÅ GÅNGER:** Om flera artiklar handlar om samma tränarbyte, samma match eller samma spelare, välj ENDAST den bästa och hoppa över resten. Sätt ett kort `topic_key` (t.ex. `"djurgarden_tranare"`, `"aik_skada"`) — varje `topic_key` får bara förekomma en gång.
 2. **NOLL SKVALLER:** Välj ALDRIG artiklar om kärlek, relationer, fest, privatliv eller klickbeten — även om det innebär att du bara väljer 2 artiklar totalt.
 3. **SPRIDNING & HOCKEYALLSVENSKAN:** Blanda mellan olika klubbar och försök få med minst 1–2 artiklar märkta `[HockeyAllsvenskan]` när det finns bra sportsliga nyheter därifrån (skador, värvningar, formkriser, matchresultat).
 
@@ -254,7 +256,12 @@ Artiklar:
                 summary = preserve_original_proper_nouns(
                     clean_text(raw_summary), orig["title"], orig["summary"]
                 )
-                chosen.append({"title": title, "summary": summary, "league": orig["league"]})
+                chosen.append({
+                    "title": title,
+                    "summary": summary,
+                    "league": orig["league"],
+                    "link": orig["link"],
+                })
         return chosen[:4]
     except Exception as exc:
         print(f"Groq-fel vid urval/korrektur: {exc}")
@@ -298,32 +305,35 @@ def post_digest_embed(digest_text, target_date):
 
 def run():
     state = load_state()
+    today_str = now_stockholm().date().strftime("%Y-%m-%d")
     yesterday = (now_stockholm() - timedelta(days=1)).date()
-    yesterday_str = yesterday.strftime("%Y-%m-%d")
 
-    if state.get("last_posted_for_date") == yesterday_str:
-        print(f"Morgonbriefing för {yesterday_str} är redan postad.")
+    if state.get("last_posted_for_date") == today_str:
+        print(f"Morgonbriefing för {today_str} är redan postad.")
         return
 
-    articles = collect_yesterdays_articles(yesterday)
-    print(f"Hittade {len(articles)} relevanta artiklar från {yesterday_str}.")
+    articles = collect_recent_articles(state.get("sent_links", []), hours_back=30)
+    print(f"Hittade {len(articles)} relevanta artiklar senaste 30 timmarna.")
 
+    used_links = []
     if not articles:
-        digest = "God morgon! Det var helt lugnt på SHL- och HockeyAllsvenskan-fronten igår."
+        digest = "God morgon! Det var helt lugnt på SHL- och HockeyAllsvenskan-fronten senaste dygnet."
     else:
         chosen = select_and_proofread_with_ai(articles)
         if not chosen:
             print("AI returnerade tomt – använder de 2 första artiklarna som backup.")
             chosen = [
-                {"title": a["title"].rstrip("."), "summary": a["summary"]}
+                {"title": a["title"].rstrip("."), "summary": a["summary"], "link": a["link"]}
                 for a in articles[:2]
             ]
+        used_links = [c["link"] for c in chosen if c.get("link")]
         digest = format_digest(chosen)
 
     post_digest_embed(digest, yesterday)
-    state["last_posted_for_date"] = yesterday_str
+    state["last_posted_for_date"] = today_str
+    state["sent_links"] = state.get("sent_links", []) + used_links
     save_state(state)
-    print(f"Postade morgonbriefing för {yesterday_str}!")
+    print(f"Postade morgonbriefing ({len(used_links)} nyheter)!")
 
 
 if __name__ == "__main__":
