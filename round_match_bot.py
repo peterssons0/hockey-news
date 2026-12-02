@@ -47,14 +47,19 @@ PROFILE_CLUBS = [
 
 INTERESTING_KEYWORDS = [
     "comeback", "tillbaka", "skada", "skadad", "avstängd", "nyförvärv",
-    "värvar", "kedja", "målvakt", "powerplay", "boxplay", "svit",
+    "värvar", "kedja", "målvakt", "boxplay", "svit",
     "förlustsvit", "vinstsvit", "press", "krav", "säger", "utspel",
     "tränare", "lämnar", "sparkas", "kapten", "måltorka", "petad", "form", "derby",
-    "inför", "uppställning", "lineup", "vaktar", "kassen"
+    "uppställning", "lineup", "vaktar", "kassen"
 ]
 
 WOMEN_EXCLUDE_TERMS = [
     "sdhl", "damkronorna", "sde", "damernas", "damlag", "damhockey", "u18", "jvm"
+]
+
+BETTING_EXCLUDE_TERMS = [
+    "speltips", "systemförslag", "expertens", "svenska spel", "spelvärde",
+    "spelvärd", "rekar", "odds", "stryktipset", "bomben", "lången", "annons"
 ]
 
 
@@ -99,6 +104,7 @@ def clean_generated_text(text):
     text = re.sub(r"\beffektiv powerplay\b", "effektivt powerplay", text, flags=re.I)
     text = re.sub(r"\bslarvfallen\b", "slarvfelen", text, flags=re.I)
     text = re.sub(r"\bden öppna spelzonen\b", "mittzonen", text, flags=re.I)
+    text = re.sub(r"\bduel\b", "duell", text, flags=re.I)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
@@ -386,9 +392,9 @@ def fetch_team_standings(standings_url):
 
 def _table_zone_label(rank: int) -> str:
     if rank <= 6:
-        return "topp 6 / direkt slutspelsplats"
+        return "topp 6"
     if rank <= 10:
-        return "mittenskiktet / play-in-plats"
+        return "mittenskiktet"
     if rank <= 12:
         return "nedre halvan ovanför kvalstrecket"
     return "bottenstriden under kvalstrecket"
@@ -478,13 +484,14 @@ def find_team_top_players(team_name, players, limit=2):
 
 
 def fetch_article_body(url: str) -> str:
-    """Hämtar ingress och de första brödtextstyckena ur en öppen hockeyartikel."""
+    """Hämtar ingress och de första brödtextstyckena ur en öppen nyhetsartikel (ej speltips)."""
     if not url:
         return ""
     skip_phrases = (
         "annons", "prenumerera", "logga in", "skapa konto", "cookies",
         "nyhetsbrev", "följ oss", "läs också", "relaterade artiklar",
-        "svenska spel", "odds", "18+"
+        "svenska spel", "odds", "18+", "speltips", "systemförslag",
+        "expertens", "spelvärd", "hockeyettan"
     )
     try:
         r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
@@ -501,9 +508,9 @@ def fetch_article_body(url: str) -> str:
             if any(sp in low for sp in skip_phrases):
                 continue
             paragraphs.append(txt)
-            if len(" ".join(paragraphs)) >= 650:
+            if len(" ".join(paragraphs)) >= 550:
                 break
-        return " ".join(paragraphs)[:700]
+        return " ".join(paragraphs)[:600]
     except Exception:
         return ""
 
@@ -524,12 +531,14 @@ def load_recent_articles():
             combined = f"{title} {summary}".lower()
             if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", combined) for w in WOMEN_EXCLUDE_TERMS):
                 continue
+            if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", combined) for w in BETTING_EXCLUDE_TERMS):
+                continue
             if title or summary:
                 kw_hits = sum(1 for kw in INTERESTING_KEYWORDS if kw in combined)
                 articles.append({
                     "source": feed_info["source"],
                     "title": title,
-                    "summary": summary[:350],
+                    "summary": summary[:320],
                     "link": link,
                     "combined_l": combined,
                     "kw_hits": kw_hits,
@@ -555,10 +564,12 @@ def find_matching_quotes(home, away, articles):
     for a in top_articles:
         body = fetch_article_body(a.get("link", ""))
         detail = body if len(body) > len(a["summary"]) else a["summary"]
+        if any(b in detail.lower() for b in BETTING_EXCLUDE_TERMS):
+            detail = a["summary"]
         enriched.append({
             "source": a["source"],
             "title": a["title"],
-            "summary": detail[:700],
+            "summary": detail[:600],
         })
     return enriched
 
@@ -715,7 +726,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         facts_lines.append(f"- Poängspelare {away_short}: {', '.join(away_leaders)}")
     if quotes:
         quotes_block = "\n".join(f"- {q['title']}: {q['summary']}" for q in quotes)
-        facts_lines.append(f"- Bakgrundsnotiser från hockeybevakningen:\n{quotes_block}")
+        facts_lines.append(f"- Aktuella nyhetsnotiser:\n{quotes_block}")
     else:
         quotes_block = ""
 
@@ -728,21 +739,20 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     )
 
     system_msg = (
-        "Du är en kunnig svensk hockeyskribent. Du skriver fylliga, levande och idiomatiskt "
-        "felfria inför-matchen-texter på svenska. Du väver in konkreta detaljer från bakgrundsnotiser "
-        "och tabellfakta utan att någonsin skriva ut tidningsnamn eller hitta på statistik."
+        "Du är en kunnig svensk hockeyskribent. Du skriver sakliga, levande och språkligt felfria "
+        "inför-matchen-texter på svenska. Du nämner aldrig tidningsnamn, citerar aldrig speltips/experter "
+        "och hittar aldrig på statistik eller slutspelet när det är grundserie."
     )
 
     prompt = (
-        f"Skriv en välskriven inför-matchen-text (190–240 ord) inför {home_short} – {away_short} "
+        f"Skriv en välskriven inför-matchen-text (180–220 ord) inför {home_short} – {away_short} "
         f"i {league} ({match['start_time']}).\n\n"
         "KRAV:\n"
-        "1. Nämn ALDRIG tidningar eller sajter (inte Expressen, Hockeysverige, Sportbladet eller liknande).\n"
-        "2. Använd konkreta detaljer ur FAKTA och bakgrundsnotiserna (t.ex. skador, form, citat, poäng eller målskillnad). "
-        "Hitta aldrig på namn eller siffror som inte står under FAKTA.\n"
-        "3. Följ tabellzonerna i FAKTA exakt (plats 11–12 är nedre halvan ovanför kvalstrecket, inte mitten).\n"
-        "4. Skriv naturlig, varierad sportjournalistik på ren svenska (skriv 'ligger på tolfte plats' och 'toppar tabellen', "
-        "inte 'sitter på tolfte plats' eller 'leder serien på första plats').\n"
+        "1. Det pågår grundserie – påstå ALDRIG att ett lag redan säkrat slutspelsplats eller har 'slutspelsform'.\n"
+        "2. Nämn ALDRIG tidningar, sajter eller speltipsexperter.\n"
+        "3. Använd ENBART konkreta fakta som står under FAKTA nedan (tabellplats, spelade matcher, poäng, "
+        "poängspelare och fakta ur nyhetsnotiserna). Hitta aldrig på egna siffror.\n"
+        "4. Skriv korrekt, naturlig svenska (t.ex. 'toppar tabellen', 'ligger på tolfte plats', 'duell').\n"
         "5. Använd korrekt svensk genitiv (t.ex. 'AIK:s', 'Skellefteå AIK:s').\n\n"
         "ANVÄND EXAKT DENNA RUBRIKSTRUKTUR:\n"
         f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒\n\n"
@@ -764,7 +774,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
             {"role": "system", "content": system_msg},
             {"role": "user", "content": prompt},
         ],
-        "temperature": 0.45,
+        "temperature": 0.4,
     }
 
     try:
