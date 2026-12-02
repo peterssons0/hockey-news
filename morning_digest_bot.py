@@ -154,13 +154,13 @@ def select_and_proofread_with_ai(articles):
     )
 
     prompt = f"""Du är sportredaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan.
-Din uppgift är att välja ut de **4 viktigaste nyhetsartiklarna** från listan nedan (eller 3 om färre är riktigt bra) och enbart rätta grammatiska slarvfel i rubrik/ingress.
+Din uppgift är att välja ut de **1 till 4 mest läsvärda nyhetsartiklarna** från listan nedan och enbart rätta grammatiska slarvfel i rubrik/ingress. Du MÅSTE alltid välja ut minst 1 artikel så länge listan inte är tom.
 
 URVALSORDNING:
 1. Prioritera i första hand **sportsliga händelser**: matchresultat/vändningar, skadebesked, avstängningar, disciplinärenden, formkriser, tabelläge och heta utspel.
-2. Ta bara med övergångar, rykten eller tränarbyten om det inte finns 4 starka sportsliga nyheter ovan (eftersom en separat transferbot redan postar övergångar).
+2. Ta med övergångar, rykten eller tränarbyten för att fylla upp till 3–4 nyheter om det är en lugnare dag.
 3. Undvik dubbletter om samma händelse (välj den artikel med tydligast ingress).
-4. Ratta alltid bort kändisskvaller, relationsnyheter och tunna klickbeten.
+4. Välj bara bort rena kändisskvaller- eller relationsnyheter om det finns andra hockeynyheter att välja på.
 
 KORREKTURREGEL (MYCKET VIKTIGT):
 - Behåll originaltexten i rubrik och ingress i princip ordagrant.
@@ -175,7 +175,6 @@ Svara ENDAST med giltig JSON i exakt detta format:
     {{"index": 3, "title": "Korrekturläst rubrik", "summary": "Korrekturläst ingress"}}
   ]
 }}
-(Om färre än 2 vettiga artiklar finns, svara {{"items": []}}.)
 
 Artiklar:
 {articles_block}
@@ -269,20 +268,22 @@ def run():
     articles = collect_yesterdays_articles(yesterday)
     print(f"Hittade {len(articles)} relevanta artiklar från {yesterday_str}.")
 
-    if len(articles) < 2:
-        print("För få artiklar från gårdagen för att skapa en morgonbriefing.")
-        return
+    if not articles:
+        digest = "God morgon! Det var helt lugnt på SHL- och HockeyAllsvenskan-fronten igår."
+    else:
+        chosen = select_and_proofread_with_ai(articles)
+        if not chosen:
+            print("AI returnerade tomt – använder de 2 första artiklarna som backup.")
+            chosen = [
+                {"title": a["title"].rstrip("."), "summary": a["summary"]}
+                for a in articles[:2]
+            ]
+        digest = format_digest(chosen)
 
-    chosen = select_and_proofread_with_ai(articles)
-    if len(chosen) < 2:
-        print("AI hittade för få tunga nyheter.")
-        return
-
-    digest = format_digest(chosen)
     post_digest_embed(digest, yesterday)
     state["last_posted_for_date"] = yesterday_str
     save_state(state)
-    print(f"Postade morgonbriefing för {yesterday_str} ({len(chosen)} nyheter)!")
+    print(f"Postade morgonbriefing för {yesterday_str}!")
 
 
 if __name__ == "__main__":
