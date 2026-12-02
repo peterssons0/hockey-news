@@ -135,13 +135,17 @@ def genitive_team(team_short):
 
 def load_seen_matches():
     if os.path.exists(SEEN_MATCHES_FILE):
-        with open(SEEN_MATCHES_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            return {
-                "matches": list(dict.fromkeys(data.get("matches", []))),
-                "rounds_posted": list(dict.fromkeys(data.get("rounds_posted", []))),
-                "updated": data.get("updated", today_str()),
-            }
+        try:
+            with open(SEEN_MATCHES_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return {
+                    "matches": list(dict.fromkeys(data.get("matches", []))),
+                    "rounds_posted": list(dict.fromkeys(data.get("rounds_posted", []))),
+                    "updated": data.get("updated", today_str()),
+                }
+        except Exception as exc:
+            print(f"Varning: kunde inte läsa {SEEN_MATCHES_FILE}, återställer state: {exc}")
     return {"matches": [], "rounds_posted": [], "updated": today_str()}
 
 
@@ -577,36 +581,36 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     )
 
     prompt = (
-            f"Skriv en kort och naturlig inför-matchen-text (cirka 140–180 ord) på svenska inför "
-            f"{home_short} – {away_short} i {league} ({match['start_time']}).\n"
-            "Skriv som en kunnig svensk hockeyskribent i en Discord-kanal: rakt, sakligt och utan klyschor.\n"
-            "Använd ENBART uppgifterna nedan – hitta inte på statistik, matcher eller händelser som inte står där.\n"
-            "Skriv inte avslutningsfraser som 'Vi ses i chatten' eller 'Vi låter pucken tala'.\n"
-            "Använd korrekt svensk genitiv (t.ex. 'AIK:s').\n\n"
-            f"Rubrik att börja med:\n"
-            f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒\n\n"
-            f"Delrubriker att använda:\n"
-            f"**Läget i tabellen**\n"
-            f"{second_heading}\n"
-            f"**Matchen i matchen**\n\n"
-            f"Fakta:\n"
-            f"- Hemmalag: {home_short} ({home_stat_obj['summary'] or 'tabellinfo saknas'})\n"
-            f"- Bortalag: {away_short} ({away_stat_obj['summary'] or 'tabellinfo saknas'})\n"
-            f"- Poängspelare {home_short}: {leaders_home_str}\n"
-            f"- Poängspelare {away_short}: {leaders_away_str}\n"
-            f"- Nyheter: {quotes_block}"
-        )
-    
-        url = "https://api.groq.com/openai/v1/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {GROQ_API_KEY}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": "llama-3.3-70b-versatile",
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.65,
-        }
+        f"Skriv en kort och naturlig inför-matchen-text (cirka 140–180 ord) på svenska inför "
+        f"{home_short} – {away_short} i {league} ({match['start_time']}).\n"
+        "Skriv som en kunnig svensk hockeyskribent i en Discord-kanal: rakt, sakligt och utan klyschor.\n"
+        "Använd ENBART uppgifterna nedan – hitta inte på statistik, matcher eller händelser som inte står där.\n"
+        "Skriv inte avslutningsfraser som 'Vi ses i chatten' eller 'Vi låter pucken tala'.\n"
+        "Använd korrekt svensk genitiv (t.ex. 'AIK:s').\n\n"
+        f"Rubrik att börja med:\n"
+        f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒\n\n"
+        f"Delrubriker att använda:\n"
+        f"**Läget i tabellen**\n"
+        f"{second_heading}\n"
+        f"**Matchen i matchen**\n\n"
+        f"Fakta:\n"
+        f"- Hemmalag: {home_short} ({home_stat_obj['summary'] or 'tabellinfo saknas'})\n"
+        f"- Bortalag: {away_short} ({away_stat_obj['summary'] or 'tabellinfo saknas'})\n"
+        f"- Poängspelare {home_short}: {leaders_home_str}\n"
+        f"- Poängspelare {away_short}: {leaders_away_str}\n"
+        f"- Nyheter: {quotes_block}"
+    )
+
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": "llama-3.3-70b-versatile",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.65,
+    }
 
     try:
         r = requests.post(url, headers=headers, json=payload, timeout=25)
@@ -620,7 +624,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
             text,
             f"{home_short} {away_short} {leaders_home_str} {leaders_away_str} {quotes_block}",
         )
-        print("Genererade matchanalys med Groq (openai/gpt-oss-120b).")
+        print("Genererade matchanalys med Groq (llama-3.3-70b-versatile).")
         return text
     except Exception as exc:
         print(f"Groq-fel vid matchanalys, använder fallback: {exc}")
