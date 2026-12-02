@@ -104,6 +104,7 @@ def clean_generated_text(text):
     text = re.sub(r"\beffektiv powerplay\b", "effektivt powerplay", text, flags=re.I)
     text = re.sub(r"\bslarvfallen\b", "slarvfelen", text, flags=re.I)
     text = re.sub(r"\bden öppna spelzonen\b", "mittzonen", text, flags=re.I)
+    text = re.sub(r"\bundvika nedsläpp\b", "undvika negativt kval", text, flags=re.I)
     text = re.sub(r"\bduel\b", "duell", text, flags=re.I)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
@@ -390,21 +391,11 @@ def fetch_team_standings(standings_url):
     return stats_by_row
 
 
-def _table_zone_label(rank: int) -> str:
-    if rank <= 6:
-        return "topp 6"
-    if rank <= 10:
-        return "mittenskiktet"
-    if rank <= 12:
-        return "nedre halvan ovanför kvalstrecket"
-    return "bottenstriden under kvalstrecket"
-
-
 def get_team_stat_obj(team_name, standings_rows):
     for row in standings_rows:
         if text_mentions_team(row["team"], team_name) or text_mentions_team(team_name, row["team"]):
             rank = row["rank"]
-            parts = [f"plats {rank} ({_table_zone_label(rank)})"]
+            parts = [f"plats {rank}"]
             if row.get("gp") is not None:
                 parts.append(f"{row['gp']} spelade matcher")
             if row.get("pts") is not None:
@@ -716,6 +707,9 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     away_short = short_team_name(match["away"])
     league = match["league"]
 
+    has_rich_context = bool(home_leaders or away_leaders or quotes)
+    target_words = "150–190 ord" if has_rich_context else "95–125 ord"
+
     facts_lines = [
         f"- Hemmalag: {home_short} ({home_stat_obj['summary'] or 'tabellinfo saknas'})",
         f"- Bortalag: {away_short} ({away_stat_obj['summary'] or 'tabellinfo saknas'})",
@@ -735,25 +729,25 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     second_heading = (
         "**Nyckelspelare & truppläge**"
         if (home_leaders or away_leaders)
-        else "**Snack & läge inför nedsläpp**"
+        else "**Läget inför nedsläpp**"
     )
 
     system_msg = (
-        "Du är en kunnig svensk hockeyskribent. Du skriver sakliga, levande och språkligt felfria "
-        "inför-matchen-texter på svenska. Du nämner aldrig tidningsnamn, citerar aldrig speltips/experter "
-        "och hittar aldrig på statistik eller slutspelet när det är grundserie."
+        "Du är en kunnig svensk hockeyredaktör. Du skriver raka, sakliga och idiomatiskt felfria "
+        "inför-matchen-texter på svenska. Du hittar aldrig på fakta som saknas under FAKTA, upprepar aldrig "
+        "samma information i flera stycken och skriver aldrig onaturliga eller klyschiga formuleringar."
     )
 
     prompt = (
-        f"Skriv en välskriven inför-matchen-text (180–220 ord) inför {home_short} – {away_short} "
+        f"Skriv en välskriven inför-matchen-text ({target_words}) inför {home_short} – {away_short} "
         f"i {league} ({match['start_time']}).\n\n"
-        "KRAV:\n"
-        "1. Det pågår grundserie – påstå ALDRIG att ett lag redan säkrat slutspelsplats eller har 'slutspelsform'.\n"
+        "STRIKTA REGLER:\n"
+        "1. Använd ENBART siffror och fakta som står under FAKTA. Säg aldrig att båda lagen spelat samma antal "
+        "matcher om siffrorna skiljer sig, och hitta aldrig på statistik.\n"
         "2. Nämn ALDRIG tidningar, sajter eller speltipsexperter.\n"
-        "3. Använd ENBART konkreta fakta som står under FAKTA nedan (tabellplats, spelade matcher, poäng, "
-        "poängspelare och fakta ur nyhetsnotiserna). Hitta aldrig på egna siffror.\n"
-        "4. Skriv korrekt, naturlig svenska (t.ex. 'toppar tabellen', 'ligger på tolfte plats', 'duell').\n"
-        "5. Använd korrekt svensk genitiv (t.ex. 'AIK:s', 'Skellefteå AIK:s').\n\n"
+        "3. Skriv inte 'nedsläpp' när du menar nedflyttning/kval, och inte 'genomgått matcher' eller 'slutspelsgruppen'.\n"
+        "4. Upprepa inte tabellplacering eller antal spelade matcher i stycke 2 och 3.\n"
+        "5. Använd korrekt svensk genitiv (t.ex. 'AIK:s', 'MoDos', 'Skellefteå AIK:s').\n\n"
         "ANVÄND EXAKT DENNA RUBRIKSTRUKTUR:\n"
         f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒\n\n"
         "**Läget i tabellen**\n"
@@ -774,7 +768,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
             {"role": "system", "content": system_msg},
             {"role": "user", "content": prompt},
         ],
-        "temperature": 0.4,
+        "temperature": 0.35,
     }
 
     try:
