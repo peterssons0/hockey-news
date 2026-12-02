@@ -558,6 +558,28 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
     ])
 
 
+def _pick_groq_model(preferred_model: str) -> str:
+    if not GROQ_API_KEY:
+        return preferred_model
+    try:
+        r = requests.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            timeout=10,
+        )
+        if not r.ok:
+            return preferred_model
+        models = [m.get("id", "") for m in r.json().get("data", []) if m.get("id")]
+        if preferred_model in models:
+            return preferred_model
+        for candidate in models:
+            if any(k in candidate.lower() for k in ("llama", "qwen", "gemma", "mistral")):
+                return candidate
+        return models[0] if models else preferred_model
+    except Exception:
+        return preferred_model
+
+
 def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders):
     fallback = build_clean_fallback(
         match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders
@@ -613,13 +635,14 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         f"- Nyheter: {quotes_block}"
     )
 
+    model_name = _pick_groq_model("llama-3.3-70b-versatile")
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "Content-Type": "application/json",
     }
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": model_name,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.65,
     }
@@ -636,7 +659,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
             text,
             f"{home_short} {away_short} {leaders_home_str} {leaders_away_str} {quotes_block}",
         )
-        print("Genererade matchanalys med Groq (llama-3.3-70b-versatile).")
+        print(f"Genererade matchanalys med Groq ({model_name}).")
         return text
     except Exception as exc:
         print(f"Groq-fel vid matchanalys, använder fallback: {exc}")
