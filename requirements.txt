@@ -3,3 +3,4 @@ feedparser
 beautifulsoup4
 swehockey-scraper
 pandas
+curl_cffi
