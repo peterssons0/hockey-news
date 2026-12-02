@@ -3,7 +3,9 @@ import re
 import html
 import json
 import hashlib
-from datetime import datetime, timezone
+import calendar
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import requests
 import feedparser
 
@@ -12,12 +14,15 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN")
 DISCORD_CHANNEL_ID = os.environ.get("DISCORD_CHANNEL_ID")
 SEEN_FILE = "seen_articles.json"
+STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 
 MAX_POSTS_PER_DAY = 3
+COOLDOWN_MINUTES = 150
 
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
     {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/"},
+    {"source": "HockeyNews", "url": "https://hockeynews.se/rss"},
 ]
 
 SHL_CLUBS = [
@@ -28,7 +33,7 @@ SHL_CLUBS = [
 HA_CLUBS = [
     "Leksand", "MoDo", "AIK", "Södertälje", "Karlskoga", "Mora",
     "Västerås", "Nybro", "Kalmar", "Almtuna", "Östersund", "Oskarshamn",
-    "Vimmerby", "Visby/Roma",
+    "Vimmerby", "Visby/Roma", "Tingsryd",
 ]
 
 ALL_CLUBS = SHL_CLUBS + HA_CLUBS
@@ -41,13 +46,18 @@ SKIP_TRANSFER_COACH_WORDS = [
 ]
 
 HARD_NOISE_WORDS = [
-    "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl",
+    "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl", "u18",
     "sänkte", "besegrade", "vann mot", "förlorade", "inför matchen",
+    "fann kärleken", "kärlekslycka", "lagfesten", "bröllop", "bebislycka",
 ]
 
 
+def now_stockholm():
+    return datetime.now(STOCKHOLM_TZ)
+
+
 def today_str():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return now_stockholm().strftime("%Y-%m-%d")
 
 
 def load_state():
@@ -58,8 +68,14 @@ def load_state():
                 "urls": set(data.get("urls", [])),
                 "date": data.get("date", today_str()),
                 "count": int(data.get("count", 0)),
+                "last_post_at": data.get("last_post_at", ""),
             }
-    return {"urls": set(), "date": today_str(), "count": 0}
+    return {
+        "urls": set(),
+        "date": today_str(),
+        "count": 0,
+        "last_post_at": "",
+    }
 
 
 def save_state(state):
@@ -67,6 +83,7 @@ def save_state(state):
         "urls": list(state["urls"])[-500:],
         "date": state["date"],
         "count": state["count"],
+        "last_post_at": state.get("last_post_at", ""),
     }
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2, ensure_ascii=False)
@@ -75,22 +92,60 @@ def save_state(state):
 def clean_text(raw):
     txt = html.unescape(re.sub(r"<[^>]+>", " ", str(raw or "")))
     txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
+    txt = re.sub(r"\s*ANNONS:.*$", "", txt, flags=re.I)
     txt = re.sub(r"\.\.\.+", "…", txt)
     txt = re.sub(r"\s+([.,!?])", r"\1", txt)
     return re.sub(r"\s+", " ", txt).strip()
 
 
-def is_basic_candidate(title, summary):
+def entry_stockholm_dt(entry):
+    parsed = entry.get("published_parsed") or entry.get("updated_parsed")
+    if not parsed:
+        return None
+    ts = calendar.timegm(parsed)
+    return datetime.fromtimestamp(ts, tz=ZoneInfo("UTC")).astimezone(STOCKHOLM_TZ)
+
+
+def is_filtered_out(title, summary, link):
+    combined = f"{title} {summary}"
+    lowered = f"{combined} {link}".lower()
+    if "✓" in combined or "✔" in combined:
+        return True
+    if any(w in lowered for w in [
+        "systemförslag", "stryktipset", "powerplay-tips",
+        "bomben-tips", "svenska spel", "speltips", "oddset",
+        "/speltips/", "bara kan sluta på ett sätt enligt mig",
+        "kvällens rek", "dagens dubbel", "målsnålt", "över/under",
+    ]):
+        return True
+    if len(summary.strip()) < 45:
+        return True
+    return False
+
+
+def detect_league_and_candidate(title, summary, link, tags_text):
     combined = f"{title} {summary}".lower()
-    if any(w in combined for w in HARD_NOISE_WORDS):
-        return False
+    meta = f"{combined} {link} {tags_text}".lower()
+
+    if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", combined) for w in HARD_NOISE_WORDS):
+        return False, ""
     if any(w in title.lower() for w in SKIP_TRANSFER_COACH_WORDS):
-        return False
-    return (
-        any(club.lower() in combined for club in ALL_CLUBS)
-        or "shl" in combined
-        or "hockeyallsvenskan" in combined
+        return False, ""
+
+    is_ha = (
+        "hockeyallsvenskan" in meta
+        or any(re.search(rf"\b{re.escape(c.lower())}\b", combined) for c in HA_CLUBS)
     )
+    is_shl = (
+        re.search(r"\bshl\b", meta) is not None
+        or any(re.search(rf"\b{re.escape(c.lower())}\b", combined) for c in SHL_CLUBS)
+    )
+
+    if is_ha and not is_shl:
+        return True, "HockeyAllsvenskan"
+    if is_shl:
+        return True, "SHL"
+    return False, ""
 
 
 def preserve_original_proper_nouns(text, orig_title, orig_summary):
@@ -134,14 +189,30 @@ def last_message_is_bot():
         return False
 
 
+def cooldown_active(last_post_at_str, now_dt):
+    if not last_post_at_str:
+        return False
+    try:
+        last_dt = datetime.fromisoformat(last_post_at_str)
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=STOCKHOLM_TZ)
+        elapsed_minutes = (now_dt - last_dt).total_seconds() / 60.0
+        if elapsed_minutes < COOLDOWN_MINUTES:
+            print(f"Cooldown aktiv ({int(elapsed_minutes)}/{COOLDOWN_MINUTES} min sedan senaste post).")
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def pick_and_write_with_ai(candidates):
     if not GROQ_API_KEY:
         print("Varning: GROQ_API_KEY saknas!")
         return None
 
-    pool = candidates[-12:]
+    pool = candidates[-15:]
     articles_block = "\n\n".join(
-        f"[{i}] Källa: {c['source']}\nRubrik: {c['title']}\nIngress: {clean_text(c['summary'])}"
+        f"[{i}] [{c['league']}] Källa: {c['source']}\nRubrik: {c['title']}\nIngress: {c['summary'][:360]}"
         for i, c in enumerate(pool)
     )
 
@@ -162,10 +233,11 @@ VAD SOM RÄKNAS SOM VIKTIGT & LÄSVÄRT:
 - Avstängningar, disciplinärenden, domardebatt eller heta utspel mellan tränare/spelare.
 - Formkriser, krismöten, taktiska förändringar, kedjeändringar eller power ranking / maktranking.
 - Nyheter om topplag, heta publiklag eller matcher/besked som har stor sportslig påverkan i SHL eller HockeyAllsvenskan.
-- Behandla alla klubbar i SHL och HockeyAllsvenskan likvärdigt – styr helt efter nyhetsvärde och sportslig tyngd.
+- Behandla alla klubbar i SHL och HockeyAllsvenskan likvärdigt – ge gärna extra uppmärksamhet åt tunga `[HockeyAllsvenskan]`-nyheter när de sticker ut så inte bara SHL dominerar.
 
 VAD DU ALLTID SKA RATTA BORT (sätt chosen_index = -1 om bara sådana finns):
 - Privatliv, kärleksliv, relationer, festskvaller eller kändisartiklar.
+- Speltips, oddsförslag eller rekar.
 - Rena övergångar, nyförvärv, utlåningar eller tränarsparkningar (hanteras redan av en separat transferbot).
 - Tunna klickbeten eller utfyllnadsartiklar utan verkligt sportsligt nyhetsvärde.
 
@@ -216,8 +288,9 @@ Artiklar:
         if not text:
             return None
 
-        print(f"AI valde [{idx}] '{chosen['title']}' – Skäl: {reason}")
+        print(f"AI valde [{idx}] [{chosen['league']}] '{chosen['title']}' – Skäl: {reason}")
         return {
+            "url_id": chosen["url_id"],
             "title": chosen["title"],
             "message": f"{text}\n{chosen['link']}",
         }
@@ -241,13 +314,16 @@ def post_to_channel(message_text):
 
 def run():
     state = load_state()
-    current_day = today_str()
+    now_dt = now_stockholm()
+    current_day = now_dt.strftime("%Y-%m-%d")
     if state["date"] != current_day:
         state["date"] = current_day
         state["count"] = 0
 
     first_run = len(state["urls"]) == 0
+    cutoff = now_dt - timedelta(hours=24)
     per_source = {f["source"]: [] for f in RSS_FEEDS}
+    seen_titles = set()
     state_changed = False
 
     for feed_info in RSS_FEEDS:
@@ -257,10 +333,11 @@ def run():
             print(f"Kunde inte läsa RSS ({feed_info['source']}): {exc}")
             continue
 
-        for entry in reversed(feed.entries[:25]):
+        for entry in reversed(feed.entries[:50]):
             title = clean_text(entry.get("title", ""))
             link = entry.get("link", "").strip()
-            summary = entry.get("summary", "")
+            summary = clean_text(entry.get("summary", ""))
+            tags_text = " ".join(t.get("term", "") for t in entry.get("tags", []))
             if not title or not link:
                 continue
 
@@ -268,18 +345,34 @@ def run():
             if url_id in state["urls"]:
                 continue
 
-            state["urls"].add(url_id)
-            state_changed = True
+            if first_run:
+                state["urls"].add(url_id)
+                state_changed = True
+                continue
 
-            if not first_run and is_basic_candidate(title, summary):
+            pub_dt = entry_stockholm_dt(entry)
+            if pub_dt and pub_dt < cutoff:
+                continue
+
+            if is_filtered_out(title, summary, link):
+                continue
+
+            sig = re.sub(r"[^a-zåäö0-9]", "", title.lower())[:35]
+            if sig in seen_titles:
+                continue
+
+            relevant, league = detect_league_and_candidate(title, summary, link, tags_text)
+            if relevant:
+                seen_titles.add(sig)
                 per_source[feed_info["source"]].append({
+                    "url_id": url_id,
                     "source": feed_info["source"],
+                    "league": league,
                     "title": title,
                     "link": link,
                     "summary": summary,
                 })
 
-    # Varva kandidater från båda källorna så båda får lika stor chans i 12-poolen
     candidates = []
     lists = list(per_source.values())
     max_len = max((len(lst) for lst in lists), default=0)
@@ -292,13 +385,21 @@ def run():
         print("Första körningen klar: befintliga artiklar sparade som baslinje.")
     elif last_message_is_bot():
         print("Senaste meddelandet i kanalen är redan från bot/webhook – väntar på svar innan nästa post.")
-    elif state["count"] < MAX_POSTS_PER_DAY and candidates:
+    elif state["count"] >= MAX_POSTS_PER_DAY:
+        print(f"Dagstaket ({MAX_POSTS_PER_DAY}) nått för idag.")
+    elif cooldown_active(state.get("last_post_at", ""), now_dt):
+        pass
+    elif candidates:
+        print(f"Hittade {len(candidates)} osedda snackiskandidater.")
         result = pick_and_write_with_ai(candidates)
         if result and post_to_channel(result["message"]):
+            state["urls"].add(result["url_id"])
             state["count"] += 1
+            state["last_post_at"] = now_dt.isoformat()
+            state_changed = True
             print(f"Postade ({state['count']}/{MAX_POSTS_PER_DAY}): {result['title']}")
     else:
-        print("Inget nytt att posta idag eller dagstaket nått.")
+        print("Inget nytt att posta idag.")
 
     if state_changed or state["count"] > 0:
         save_state(state)
