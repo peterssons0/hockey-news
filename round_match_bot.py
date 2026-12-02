@@ -205,27 +205,32 @@ def fetch_league_matches(league_cfg):
     headers = {"User-Agent": "Mozilla/5.0"}
 
     try:
-        r = requests.get(league_cfg["schedule_url"], headers=headers, timeout=20)
-        r.raise_for_status()
-        soup = BeautifulSoup(r.text, "html.parser")
+        try:
+            from curl_cffi import requests as cffi_requests
+            r = cffi_requests.get(league_cfg["schedule_url"], impersonate="chrome", timeout=20)
+            r.raise_for_status()
+            html_text = r.text
+        except Exception:
+            r = requests.get(league_cfg["schedule_url"], headers=headers, timeout=20)
+            r.raise_for_status()
+            html_text = r.text
+
+        soup = BeautifulSoup(html_text, "html.parser")
 
         current_date = ""
         seen_keys = set()
 
-        for el in soup.select("h2, h3, th, tr"):
-            if el.name in ("h2", "h3", "th"):
-                txt = clean_text(el.get_text(" ", strip=True))
-                d_m = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", txt)
-                if d_m:
-                    current_date = d_m.group(1)
+        for tr in soup.select("tr"):
+            if tr.find("tr"):
+                continue
+            cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.find_all("td", recursive=False)]
+            if not cells:
                 continue
 
-            row_text = clean_text(el.get_text(" ", strip=True))
-            d_m = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", row_text)
+            d_m = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", cells[0])
             if d_m:
                 current_date = d_m.group(1)
 
-            cells = [clean_text(td.get_text(" ", strip=True)) for td in el.select("td")]
             if len(cells) < 2 or not current_date:
                 continue
 
