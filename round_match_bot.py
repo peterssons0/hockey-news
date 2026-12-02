@@ -75,6 +75,8 @@ def parse_match_dt(match_date_str, clock_str):
 def clean_text(raw):
     txt = html.unescape(re.sub(r"<[^>]+>", " ", str(raw or "")))
     txt = re.sub(r"\s*The post\s+.*?\s+appeared first on\s+.*$", "", txt, flags=re.I)
+    txt = re.sub(r"\bANNONS\s*:.*?(?=\s+[A-ZÅÄÖ][a-zåäö]{2,}|\s*$)", "", txt, flags=re.I)
+    txt = re.sub(r"\bI kvällar\b", "Ikväll", txt, flags=re.I)
     txt = re.sub(r"\.\.\.+", "…", txt)
     txt = re.sub(r"\s+([.,!?])", r"\1", txt)
     return re.sub(r"\s+", " ", txt).strip()
@@ -491,51 +493,55 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
     a_rank = away_stat_obj.get("rank")
 
     if h_rank is not None and a_rank is not None:
+        rank_diff = a_rank - h_rank
         if h_rank <= 6 and a_rank <= 6:
             p1 = (
-                f"Det är ett tungt toppmöte i {league} när {home_short} på plats {h_rank} "
-                f"tar emot {away_short} på plats {a_rank}. Med båda lagen med i den absoluta "
-                f"toppstriden handlar den här kvällen om att visa styrka mot en direkt konkurrent "
-                f"och inte bjuda på några gratis omställningar i mittzon."
+                f"{home_short} (plats {h_rank}) tar emot {away_short} (plats {a_rank}) "
+                f"i ett toppmöte i {league}. Två lag högt upp i tabellen gör upp om viktiga poäng."
             )
         elif h_rank >= 10 and a_rank >= 10:
             p1 = (
-                f"{home_short} ligger på plats {h_rank} och {away_short} på plats {a_rank}, "
-                f"vilket gör det här till en viktig match på den nedre halvan av {league}. "
-                f"När marginalerna nere i tabellen är så här små väger varje poäng tungt."
+                f"{home_short} (plats {h_rank}) möter {away_short} (plats {a_rank}) "
+                f"på nedre halvan av {league}, där varje poäng väger tungt."
+            )
+        elif rank_diff >= 6:
+            p1 = (
+                f"{home_short} toppar eller ligger klart före i tabellen på plats {h_rank} "
+                f"medan {away_short} parkerar på plats {a_rank} i {league}. {home_short} går in "
+                f"som tydlig favorit inför nedsläpp."
+            )
+        elif rank_diff <= -6:
+            p1 = (
+                f"{away_short} på plats {a_rank} kliver in som favorit borta mot {home_short} "
+                f"på plats {h_rank} i {league}, men hemmaplan kan jämna ut förutsättningarna."
             )
         else:
             p1 = (
-                f"{home_short} går in i omgången på plats {h_rank} medan {away_short} ligger på "
-                f"plats {a_rank} i {league}. Skillnaden i tabellen sätter en tydlig ram för matchen: "
-                f"det lag som sätter standarden i första bytena får ett rejält grepp om matchbilden."
+                f"{home_short} går in på plats {h_rank} medan {away_short} ligger på "
+                f"plats {a_rank} i {league}. En öppen match på förhand där viktiga poäng står på spel."
             )
     else:
-        p1 = f"{home_short} tar emot {away_short} i {league} med viktiga poäng på spel."
+        p1 = f"{home_short} tar emot {away_short} i {league}."
 
-    if quotes:
-        sec_title = "**Snack & truppläge**"
-        clean_q = re.sub(r'^[^:"]{2,35}:\s*"[^"]+"\s*:\s*', "", quotes[0]["summary"]).strip()
-        clean_q = re.sub(r"\s+\.", ".", clean_q)
-        p2 = (
-            f"{clean_q} Det här sätter en tydlig bakgrund inför nedsläpp, där båda lagen vill "
-            f"få träff i forecheckingen och sätta tonen direkt i första perioden."
-        )
-    elif home_leaders or away_leaders:
+    if home_leaders or away_leaders:
         sec_title = "**Nyckelspelare**"
         parts = []
         if home_leaders:
-            parts.append(f"I {home_short} leder {home_leaders[0]} den interna poängligan.")
+            parts.append(f"I {home_short}: {home_leaders[0]}.")
         if away_leaders:
-            parts.append(f"Hos {away_short} ligger mycket offensivt ansvar på {away_leaders[0]}.")
+            parts.append(f"I {away_short}: {away_leaders[0]}.")
         p2 = " ".join(parts)
+    elif quotes:
+        sec_title = "**Snack & truppläge**"
+        clean_q = re.sub(r"^[^:]{2,40}:\s*", "", quotes[0]["title"]).strip()
+        p2 = clean_q if clean_q else f"Fokus ligger på hur {home_short} och {away_short} öppnar matchen."
     else:
         sec_title = "**Läget inför nedsläpp**"
-        p2 = f"Fokus inför nedsläpp ligger på hur {home_short} och {away_short} får ihop spelet över sextio minuter."
+        p2 = f"Fokus ligger på hur {home_short} och {away_short} öppnar matchen."
 
     p3 = (
-        f"Duellen står mellan {home_gen} förmåga att driva upp farten och skapa långa anfall "
-        f"mot {away_gen} disciplin i centrallinjen och special teams när matchen ska avgöras."
+        f"Avgörande blir {home_gen} tempo och puckinnehav mot {away_gen} försvarsspel "
+        f"och special teams."
     )
 
     return "\n".join([
