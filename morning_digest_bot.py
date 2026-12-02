@@ -35,6 +35,7 @@ ALL_CLUBS = SHL_CLUBS + HA_CLUBS
 
 HARD_EXCLUDE = [
     "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl", "u18",
+    "fann kärleken", "kärlekslycka", "lagfesten", "bröllop", "bebislycka",
 ]
 
 SWEDISH_MONTHS = {
@@ -68,6 +69,16 @@ def clean_text(raw):
     txt = re.sub(r"\bNu är det ([A-ZÅÄÖ][a-zåäö]+)", r"Nu är \1", txt)
     txt = re.sub(r"\bNu är den ([A-ZÅÄÖ][a-zåäö]+)", r"Nu är \1", txt)
     return re.sub(r"\s+", " ", txt).strip()
+
+
+def is_paywall_teaser(title, summary):
+    """Filtrerar bort låsta plus-artiklar som bara består av bocklistor (✓)."""
+    combined = f"{title} {summary}"
+    if "✓" in combined or "✔" in combined:
+        return True
+    if len(summary.strip()) < 45:
+        return True
+    return False
 
 
 def entry_stockholm_date(entry):
@@ -120,6 +131,9 @@ def collect_yesterdays_articles(target_date):
             link = entry.get("link", "").strip()
             tags_text = " ".join(t.get("term", "") for t in entry.get("tags", []))
             if not title or not link:
+                continue
+
+            if is_paywall_teaser(title, summary):
                 continue
 
             sig = re.sub(r"[^a-zåäö0-9]", "", title.lower())[:35]
@@ -175,14 +189,12 @@ def select_and_proofread_with_ai(articles):
     )
 
     prompt = f"""Du är sportredaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan.
-Din uppgift är att välja ut de **3 till 4 viktigaste nyhetsartiklarna** från listan nedan (eller alla om det finns färre än 3) och enbart rätta grammatiska slarvfel i rubrik/ingress.
+Din uppgift är att välja ut **2 till 4 unika, rena hockeynyheter** från listan nedan (hellre 2–3 vassa nyheter än att fylla ut med svaga) och enbart rätta grammatiska slarvfel i rubrik/ingress.
 
-URVALSORDNING:
-1. Sikta på att alltid välja **4 nyheter** när det finns minst 4 artiklar i listan.
-2. Försök få med **minst 1–2 nyheter från HockeyAllsvenskan** om det finns artiklar märkta `[HockeyAllsvenskan]` i listan, och blanda med de tyngsta från `[SHL]`.
-3. Prioritera tunga skadebesked, matchresultat/vändningar, tränarbyten, avstängningar, disciplinärenden, formkriser, heta utspel samt större värvningar/hemvändare.
-4. Undvik dubbletter om samma händelse (välj den artikel med tydligast ingress).
-5. Välj bara bort rena kändisskvaller- eller relationsnyheter.
+STRIKTA URVALSREGLER:
+1. **ALDRIG SAMMA HÄNDELSE TVÅ GÅNGER:** Om flera artiklar handlar om samma tränarbyte, samma match eller samma spelare (t.ex. tre artiklar om Djurgårdens nye tränare), välj ENDAST den bästa och hoppa över resten. Sätt ett kort `topic_key` (t.ex. `"djurgarden_tranare"`, `"aik_skada"`) — varje `topic_key` får bara förekomma en gång.
+2. **NOLL SKVALLER:** Välj ALDRIG artiklar om kärlek, relationer, fest, privatliv eller klickbeten — även om det innebär att du bara väljer 2 artiklar totalt.
+3. **SPRIDNING & HOCKEYALLSVENSKAN:** Blanda mellan olika klubbar och försök få med minst 1–2 artiklar märkta `[HockeyAllsvenskan]` när det finns bra sportsliga nyheter därifrån (skador, värvningar, formkriser, matchresultat).
 
 KORREKTURREGEL (MYCKET VIKTIGT):
 - Behåll originaltexten i rubrik och ingress i princip ordagrant.
@@ -193,8 +205,8 @@ KORREKTURREGEL (MYCKET VIKTIGT):
 Svara ENDAST med giltig JSON i exakt detta format:
 {{
   "items": [
-    {{"index": 0, "title": "Korrekturläst rubrik", "summary": "Korrekturläst ingress"}},
-    {{"index": 3, "title": "Korrekturläst rubrik", "summary": "Korrekturläst ingress"}}
+    {{"index": 0, "topic_key": "djurgarden_tranare", "title": "Korrekturläst rubrik", "summary": "Korrekturläst ingress"}},
+    {{"index": 4, "topic_key": "aik_skada", "title": "Korrekturläst rubrik", "summary": "Korrekturläst ingress"}}
   ]
 }}
 
@@ -222,11 +234,17 @@ Artiklar:
         parsed = json.loads(r.json()["choices"][0]["message"]["content"])
         raw_items = parsed.get("items", [])
         chosen = []
-        used = set()
+        used_idx = set()
+        used_topics = set()
         for item in raw_items:
             idx = item.get("index")
-            if isinstance(idx, int) and 0 <= idx < len(pool) and idx not in used:
-                used.add(idx)
+            topic = str(item.get("topic_key", "")).strip().lower()
+            if isinstance(idx, int) and 0 <= idx < len(pool) and idx not in used_idx:
+                if topic and topic in used_topics:
+                    continue
+                used_idx.add(idx)
+                if topic:
+                    used_topics.add(topic)
                 orig = pool[idx]
                 raw_title = item.get("title") or orig["title"]
                 raw_summary = item.get("summary") or orig["summary"]
@@ -295,10 +313,10 @@ def run():
     else:
         chosen = select_and_proofread_with_ai(articles)
         if not chosen:
-            print("AI returnerade tomt – använder de 3 första artiklarna som backup.")
+            print("AI returnerade tomt – använder de 2 första artiklarna som backup.")
             chosen = [
                 {"title": a["title"].rstrip("."), "summary": a["summary"]}
-                for a in articles[:3]
+                for a in articles[:2]
             ]
         digest = format_digest(chosen)
 
