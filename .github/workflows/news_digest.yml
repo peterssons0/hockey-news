@@ -3,7 +3,7 @@ name: Hockey Snackis Digest
 on:
   schedule:
     # ~14:00, 17:00 och 20:00 svensk vintertid (UTC+1)
-    - cron: '0 13,16,19 * * *'
+    - cron: '17 9-21 * * *'
   workflow_dispatch:
 
 permissions:
