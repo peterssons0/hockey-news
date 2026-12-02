@@ -577,41 +577,36 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     )
 
     prompt = (
-            f"Skriv en kort, rapp och trovärdig inför-matchen-text på svenska (cirka 170–220 ord) inför {home_short} – {away_short} "
-            f"i {league} ({match['start_time']}) för en hockeychatt på Discord.\n"
-            "REGLER:\n"
-            "1. Använd BARA fakta som står i underlaget nedan. Hitta ALDRIG på tabellplaceringar, antal omgångar, skottstatistik, "
-            "målvaktssiffror, powerplay-uppställningar eller spelarroller som inte står där.\n"
-            "2. Skriv naturlig, idiomatisk svenska utan engelska facktermer som 'dump-and-chase' eller '5-on-5-försvar' "
-            "(skriv t.ex. 'dumpningar', 'returer' och 'spel fem mot fem').\n"
-            "3. Använd korrekt svensk genitiv (t.ex. 'AIK:s', 'Skellefteå AIK:s').\n"
-            "4. Undvik klyschor och krystade metaforer.\n"
-            f"5. Börja med exakt denna rubrik:\n"
-            f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒\n"
-            f"Följ sedan med exakt dessa tre korta rubriker:\n"
+            f"Skriv en kort och naturlig inför-matchen-text (cirka 140–180 ord) på svenska inför "
+            f"{home_short} – {away_short} i {league} ({match['start_time']}).\n"
+            "Skriv som en kunnig svensk hockeyskribent i en Discord-kanal: rakt, sakligt och utan klyschor.\n"
+            "Använd ENBART uppgifterna nedan – hitta inte på statistik, matcher eller händelser som inte står där.\n"
+            "Skriv inte avslutningsfraser som 'Vi ses i chatten' eller 'Vi låter pucken tala'.\n"
+            "Använd korrekt svensk genitiv (t.ex. 'AIK:s').\n\n"
+            f"Rubrik att börja med:\n"
+            f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒\n\n"
+            f"Delrubriker att använda:\n"
             f"**Läget i tabellen**\n"
             f"{second_heading}\n"
-            f"**Matchen i matchen**\n"
-            "6. Inga länkar och max 1–2 sparsamma emojis.\n\n"
-            f"Liga: {league}\n"
-            f"Match: {home_short} hemma mot {away_short} ({match['start_time']})\n"
-            f"Tabell {home_short}: {home_stat_obj['summary'] or 'ingen tabellinfo hämtad'}\n"
-            f"Tabell {away_short}: {away_stat_obj['summary'] or 'ingen tabellinfo hämtad'}\n"
-            f"Poängledare {home_short}: {leaders_home_str}\n"
-            f"Poängledare {away_short}: {leaders_away_str}\n\n"
-            f"Nyhetsunderlag:\n{quotes_block}"
+            f"**Matchen i matchen**\n\n"
+            f"Fakta:\n"
+            f"- Hemmalag: {home_short} ({home_stat_obj['summary'] or 'tabellinfo saknas'})\n"
+            f"- Bortalag: {away_short} ({away_stat_obj['summary'] or 'tabellinfo saknas'})\n"
+            f"- Poängspelare {home_short}: {leaders_home_str}\n"
+            f"- Poängspelare {away_short}: {leaders_away_str}\n"
+            f"- Nyheter: {quotes_block}"
         )
-
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": "openai/gpt-oss-120b",
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.45,
-    }
+    
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {GROQ_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": "llama-3.3-70b-versatile",
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.65,
+        }
 
     try:
         r = requests.post(url, headers=headers, json=payload, timeout=25)
