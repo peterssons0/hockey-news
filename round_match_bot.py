@@ -35,6 +35,7 @@ LEAGUES = [
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
     {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/"},
+    {"source": "Sportbladet Hockey", "url": "https://rss.aftonbladet.se/rss2/small/pages/sections/sportbladet/hockey/"},
 ]
 
 PROFILE_CLUBS = [
@@ -48,7 +49,8 @@ INTERESTING_KEYWORDS = [
     "comeback", "tillbaka", "skada", "skadad", "avstängd", "nyförvärv",
     "värvar", "kedja", "målvakt", "powerplay", "boxplay", "svit",
     "förlustsvit", "vinstsvit", "press", "krav", "säger", "utspel",
-    "tränare", "lämnar", "sparkas", "kapten", "måltorka", "petad", "form", "derby"
+    "tränare", "lämnar", "sparkas", "kapten", "måltorka", "petad", "form", "derby",
+    "inför", "uppställning", "lineup", "vaktar", "kassen"
 ]
 
 WOMEN_EXCLUDE_TERMS = [
@@ -85,13 +87,16 @@ def clean_text(raw):
 def clean_generated_text(text):
     text = re.sub(r"https?://\S+", "", text)
     text = re.sub(
-        r"\b(Enligt|Uppgifter till|Rapporter från)\s+(Expressen Hockey|Expressen|Hockeysverige|Sportbladet|Aftonbladet)\s*,?\s*",
+        r"\b(Enligt|Uppgifter till|Rapporter från)\s+(Expressen Hockey|Expressen|Hockeysverige|Sportbladet Hockey|Sportbladet|Aftonbladet)\s*,?\s*",
         "",
         text,
         flags=re.I,
     )
-    text = re.sub(r"\b(Expressen Hockey|Hockeysverige)\b", "", text, flags=re.I)
+    text = re.sub(r"\b(Expressen Hockey|Hockeysverige|Sportbladet Hockey|Sportbladet)\b", "", text, flags=re.I)
+    text = re.sub(r"\bleder serien på första plats\b", "toppar tabellen", text, flags=re.I)
+    text = re.sub(r"\bsitter på\s+(\d+:?e?\s+plats|tolfte plats|elfte plats|trettonde plats|fjortonde plats)\b", r"ligger på \1", text, flags=re.I)
     text = re.sub(r"\bhög självförtroende\b", "högt självförtroende", text, flags=re.I)
+    text = re.sub(r"\beffektiv powerplay\b", "effektivt powerplay", text, flags=re.I)
     text = re.sub(r"\bslarvfallen\b", "slarvfelen", text, flags=re.I)
     text = re.sub(r"\bden öppna spelzonen\b", "mittzonen", text, flags=re.I)
     text = re.sub(r"[ \t]{2,}", " ", text)
@@ -379,19 +384,30 @@ def fetch_team_standings(standings_url):
     return stats_by_row
 
 
+def _table_zone_label(rank: int) -> str:
+    if rank <= 6:
+        return "topp 6 / direkt slutspelsplats"
+    if rank <= 10:
+        return "mittenskiktet / play-in-plats"
+    if rank <= 12:
+        return "nedre halvan ovanför kvalstrecket"
+    return "bottenstriden under kvalstrecket"
+
+
 def get_team_stat_obj(team_name, standings_rows):
     for row in standings_rows:
         if text_mentions_team(row["team"], team_name) or text_mentions_team(team_name, row["team"]):
-            parts = [f"plats {row['rank']}"]
+            rank = row["rank"]
+            parts = [f"plats {rank} ({_table_zone_label(rank)})"]
             if row.get("gp") is not None:
-                parts.append(f"{row['gp']} spelade")
+                parts.append(f"{row['gp']} spelade matcher")
             if row.get("pts") is not None:
                 parts.append(f"{row['pts']} poäng")
             if row.get("goals"):
                 parts.append(f"målskillnad {row['goals']}")
             return {
                 "found": True,
-                "rank": row["rank"],
+                "rank": rank,
                 "gp": row.get("gp"),
                 "pts": row.get("pts"),
                 "goals": row.get("goals", ""),
@@ -461,6 +477,37 @@ def find_team_top_players(team_name, players, limit=2):
     return out
 
 
+def fetch_article_body(url: str) -> str:
+    """Hämtar ingress och de första brödtextstyckena ur en öppen hockeyartikel."""
+    if not url:
+        return ""
+    skip_phrases = (
+        "annons", "prenumerera", "logga in", "skapa konto", "cookies",
+        "nyhetsbrev", "följ oss", "läs också", "relaterade artiklar",
+        "svenska spel", "odds", "18+"
+    )
+    try:
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        if not r.ok:
+            return ""
+        soup = BeautifulSoup(r.text, "html.parser")
+        container = soup.find("article") or soup
+        paragraphs = []
+        for p in container.find_all("p"):
+            txt = clean_text(p.get_text(" ", strip=True))
+            low = txt.lower()
+            if len(txt) < 45:
+                continue
+            if any(sp in low for sp in skip_phrases):
+                continue
+            paragraphs.append(txt)
+            if len(" ".join(paragraphs)) >= 650:
+                break
+        return " ".join(paragraphs)[:700]
+    except Exception:
+        return ""
+
+
 def load_recent_articles():
     articles = []
     for feed_info in RSS_FEEDS:
@@ -468,9 +515,10 @@ def load_recent_articles():
             feed = feedparser.parse(feed_info["url"])
         except Exception:
             continue
-        for entry in feed.entries[:55]:
+        for entry in feed.entries[:60]:
             title = clean_text(entry.get("title", ""))
             summary = clean_text(entry.get("summary", ""))
+            link = entry.get("link", "")
             if "✓" in summary or "✓" in title:
                 continue
             combined = f"{title} {summary}".lower()
@@ -481,7 +529,8 @@ def load_recent_articles():
                 articles.append({
                     "source": feed_info["source"],
                     "title": title,
-                    "summary": summary[:320],
+                    "summary": summary[:350],
+                    "link": link,
                     "combined_l": combined,
                     "kw_hits": kw_hits,
                 })
@@ -501,10 +550,17 @@ def find_matching_quotes(home, away, articles):
             matched.append(art)
 
     matched.sort(key=lambda a: (-a["kw_hits"], -len(a["summary"])))
-    return [
-        {"source": a["source"], "title": a["title"], "summary": a["summary"]}
-        for a in matched[:3]
-    ]
+    top_articles = matched[:3]
+    enriched = []
+    for a in top_articles:
+        body = fetch_article_body(a.get("link", ""))
+        detail = body if len(body) > len(a["summary"]) else a["summary"]
+        enriched.append({
+            "source": a["source"],
+            "title": a["title"],
+            "summary": detail[:700],
+        })
+    return enriched
 
 
 def score_interesting_match(match, articles):
@@ -659,44 +715,36 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
         facts_lines.append(f"- Poängspelare {away_short}: {', '.join(away_leaders)}")
     if quotes:
         quotes_block = "\n".join(f"- {q['title']}: {q['summary']}" for q in quotes)
-        facts_lines.append(f"- Bakgrundsnotiser:\n{quotes_block}")
+        facts_lines.append(f"- Bakgrundsnotiser från hockeybevakningen:\n{quotes_block}")
     else:
         quotes_block = ""
 
     facts_str = "\n".join(facts_lines)
 
     second_heading = (
-        "**Nyckelspelare & formkoll**"
+        "**Nyckelspelare & truppläge**"
         if (home_leaders or away_leaders)
         else "**Snack & läge inför nedsläpp**"
     )
 
     system_msg = (
-        "Du är en rutinerad svensk hockeyskribent. Du skriver korta, sakliga och idiomatiskt felfria "
-        "inför-matchen-texter på svenska. Du hittar aldrig på fakta som saknas under FAKTA, skriver aldrig "
-        "tidningsnamn och använder bara riktig svensk hockeyterminologi."
+        "Du är en kunnig svensk hockeyskribent. Du skriver fylliga, levande och idiomatiskt "
+        "felfria inför-matchen-texter på svenska. Du väver in konkreta detaljer från bakgrundsnotiser "
+        "och tabellfakta utan att någonsin skriva ut tidningsnamn eller hitta på statistik."
     )
 
     prompt = (
-        f"Skriv en kort inför-matchen-text (95–125 ord) inför {home_short} – {away_short} "
+        f"Skriv en välskriven inför-matchen-text (190–240 ord) inför {home_short} – {away_short} "
         f"i {league} ({match['start_time']}).\n\n"
         "KRAV:\n"
-        "1. Nämn ALDRIG tidningar eller nyhetssajter.\n"
-        "2. Hitta inte på statistik, skador eller påståenden om spelare som inte nämns under FAKTA.\n"
-        "3. Använd riktig svensk hockeyterminologi (skriv t.ex. mittzonen, inte 'öppna spelzonen' eller 'Nybros mittzon').\n"
-        "4. Skriv korta, naturliga meningar utan upprepningar.\n"
+        "1. Nämn ALDRIG tidningar eller sajter (inte Expressen, Hockeysverige, Sportbladet eller liknande).\n"
+        "2. Använd konkreta detaljer ur FAKTA och bakgrundsnotiserna (t.ex. skador, form, citat, poäng eller målskillnad). "
+        "Hitta aldrig på namn eller siffror som inte står under FAKTA.\n"
+        "3. Följ tabellzonerna i FAKTA exakt (plats 11–12 är nedre halvan ovanför kvalstrecket, inte mitten).\n"
+        "4. Skriv naturlig, varierad sportjournalistik på ren svenska (skriv 'ligger på tolfte plats' och 'toppar tabellen', "
+        "inte 'sitter på tolfte plats' eller 'leder serien på första plats').\n"
         "5. Använd korrekt svensk genitiv (t.ex. 'AIK:s', 'Skellefteå AIK:s').\n\n"
-        "STILEXEMPEL:\n"
-        "**Omgångens match (SHL): Skellefteå AIK – HV71 (2026-11-28 19:00)** 🏒\n\n"
-        "**Läget i tabellen**\n"
-        "Skellefteå AIK toppar tabellen på plats 1 med 48 poäng medan HV71 ligger på plats 13 med 21 poäng. "
-        "Det mesta talar för hemmalaget, men HV71 har varit tighta i spelet utan puck den senaste tiden.\n\n"
-        "**Nyckelspelare & formkoll**\n"
-        "Hos Skellefteå AIK sticker Oscar Lindberg (24 poäng) ut offensivt, medan Jonathan Ang driver HV71:s anfallsspel.\n\n"
-        "**Matchen i matchen**\n"
-        "För HV71 gäller det att hålla sig borta från utvisningsbåset och stänga mittzonen. Klarar inte gästerna "
-        "det kommer Skellefteå AIK:s tempo och powerplay att fälla avgörandet.\n\n"
-        "ANVÄND EXAKT DENNA STRUKTUR:\n"
+        "ANVÄND EXAKT DENNA RUBRIKSTRUKTUR:\n"
         f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒\n\n"
         "**Läget i tabellen**\n"
         f"{second_heading}\n"
@@ -716,7 +764,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
             {"role": "system", "content": system_msg},
             {"role": "user", "content": prompt},
         ],
-        "temperature": 0.3,
+        "temperature": 0.45,
     }
 
     try:
