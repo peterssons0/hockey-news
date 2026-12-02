@@ -14,8 +14,10 @@ STATE_FILE = "seen_digest.json"
 STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 
 RSS_FEEDS = [
-    {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
-    {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/"},
+    {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/", "default_league": ""},
+    {"source": "Expressen Hockey", "url": "https://feeds.expressen.se/sport/hockey/", "default_league": ""},
+    {"source": "HockeyNews SHL", "url": "https://hockeynews.se/rss/ligor/shl", "default_league": "SHL"},
+    {"source": "HockeyNews HA", "url": "https://hockeynews.se/rss/ligor/hockeyallsvenskan", "default_league": "HockeyAllsvenskan"},
 ]
 
 SHL_CLUBS = [
@@ -26,7 +28,7 @@ SHL_CLUBS = [
 HA_CLUBS = [
     "Leksand", "MoDo", "AIK", "Södertälje", "Karlskoga", "Mora",
     "Västerås", "Nybro", "Kalmar", "Almtuna", "Östersund", "Oskarshamn",
-    "Vimmerby", "Visby/Roma",
+    "Vimmerby", "Visby/Roma", "Tingsryd",
 ]
 
 ALL_CLUBS = SHL_CLUBS + HA_CLUBS
@@ -77,15 +79,29 @@ def entry_stockholm_date(entry):
     return dt.date()
 
 
-def is_relevant_league_article(title, summary):
-    combined = f"{title} {summary}".lower()
-    if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", combined) for w in HARD_EXCLUDE):
-        return False
-    return (
-        any(club.lower() in combined for club in ALL_CLUBS)
-        or "shl" in combined
-        or "hockeyallsvenskan" in combined
+def detect_league_and_relevance(title, summary, link, tags_text, default_league):
+    combined_text = f"{title} {summary}".lower()
+    meta_text = f"{combined_text} {link} {tags_text}".lower()
+
+    if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", combined_text) for w in HARD_EXCLUDE):
+        return False, ""
+
+    is_ha = (
+        default_league == "HockeyAllsvenskan"
+        or "hockeyallsvenskan" in meta_text
+        or any(re.search(rf"\b{re.escape(c.lower())}\b", combined_text) for c in HA_CLUBS)
     )
+    is_shl = (
+        default_league == "SHL"
+        or re.search(r"\bshl\b", meta_text) is not None
+        or any(re.search(rf"\b{re.escape(c.lower())}\b", combined_text) for c in SHL_CLUBS)
+    )
+
+    if is_ha and not is_shl:
+        return True, "HockeyAllsvenskan"
+    if is_shl:
+        return True, "SHL"
+    return False, ""
 
 
 def collect_yesterdays_articles(target_date):
@@ -94,7 +110,7 @@ def collect_yesterdays_articles(target_date):
 
     for feed_info in RSS_FEEDS:
         feed = feedparser.parse(feed_info["url"])
-        for entry in feed.entries[:60]:
+        for entry in feed.entries[:100]:
             pub_date = entry_stockholm_date(entry)
             if pub_date != target_date:
                 continue
@@ -102,17 +118,22 @@ def collect_yesterdays_articles(target_date):
             title = clean_text(entry.get("title", ""))
             summary = clean_text(entry.get("summary", ""))
             link = entry.get("link", "").strip()
+            tags_text = " ".join(t.get("term", "") for t in entry.get("tags", []))
             if not title or not link:
                 continue
 
             sig = re.sub(r"[^a-zåäö0-9]", "", title.lower())[:35]
             if sig in seen_titles:
                 continue
-            seen_titles.add(sig)
 
-            if is_relevant_league_article(title, summary):
+            relevant, league = detect_league_and_relevance(
+                title, summary, link, tags_text, feed_info.get("default_league", "")
+            )
+            if relevant:
+                seen_titles.add(sig)
                 articles.append({
                     "source": feed_info["source"],
+                    "league": league,
                     "title": title,
                     "summary": summary,
                     "link": link,
@@ -147,20 +168,21 @@ def select_and_proofread_with_ai(articles):
         print("Varning: GROQ_API_KEY saknas!")
         return []
 
-    pool = articles[:25]
+    pool = articles[:35]
     articles_block = "\n\n".join(
-        f"[{i}] ({a['source']}) Rubrik: {a['title']}\nIngress: {a['summary'][:360]}"
+        f"[{i}] [{a['league']}] ({a['source']}) Rubrik: {a['title']}\nIngress: {a['summary'][:360]}"
         for i, a in enumerate(pool)
     )
 
     prompt = f"""Du är sportredaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan.
-Din uppgift är att välja ut de **1 till 4 mest läsvärda nyhetsartiklarna** från listan nedan och enbart rätta grammatiska slarvfel i rubrik/ingress. Du MÅSTE alltid välja ut minst 1 artikel så länge listan inte är tom.
+Din uppgift är att välja ut de **3 till 4 viktigaste nyhetsartiklarna** från listan nedan (eller alla om det finns färre än 3) och enbart rätta grammatiska slarvfel i rubrik/ingress.
 
 URVALSORDNING:
-1. Prioritera i första hand **sportsliga händelser**: matchresultat/vändningar, skadebesked, avstängningar, disciplinärenden, formkriser, tabelläge och heta utspel.
-2. Ta med övergångar, rykten eller tränarbyten för att fylla upp till 3–4 nyheter om det är en lugnare dag.
-3. Undvik dubbletter om samma händelse (välj den artikel med tydligast ingress).
-4. Välj bara bort rena kändisskvaller- eller relationsnyheter om det finns andra hockeynyheter att välja på.
+1. Sikta på att alltid välja **4 nyheter** när det finns minst 4 artiklar i listan.
+2. Försök få med **minst 1–2 nyheter från HockeyAllsvenskan** om det finns artiklar märkta `[HockeyAllsvenskan]` i listan, och blanda med de tyngsta från `[SHL]`.
+3. Prioritera tunga skadebesked, matchresultat/vändningar, tränarbyten, avstängningar, disciplinärenden, formkriser, heta utspel samt större värvningar/hemvändare.
+4. Undvik dubbletter om samma händelse (välj den artikel med tydligast ingress).
+5. Välj bara bort rena kändisskvaller- eller relationsnyheter.
 
 KORREKTURREGEL (MYCKET VIKTIGT):
 - Behåll originaltexten i rubrik och ingress i princip ordagrant.
@@ -214,7 +236,7 @@ Artiklar:
                 summary = preserve_original_proper_nouns(
                     clean_text(raw_summary), orig["title"], orig["summary"]
                 )
-                chosen.append({"title": title, "summary": summary})
+                chosen.append({"title": title, "summary": summary, "league": orig["league"]})
         return chosen[:4]
     except Exception as exc:
         print(f"Groq-fel vid urval/korrektur: {exc}")
@@ -249,7 +271,7 @@ def post_digest_embed(digest_text, target_date):
         "title": f"Gårdagens viktigaste nyheter – {date_label}",
         "description": digest_text,
         "color": 3447003,
-        "footer": {"text": "Hockeysverige & Expressen Hockey"},
+        "footer": {"text": "Hockeysverige, Expressen Hockey & HockeyNews"},
     }
 
     r = requests.post(WEBHOOK_URL, json={"embeds": [embed]}, timeout=15)
@@ -273,10 +295,10 @@ def run():
     else:
         chosen = select_and_proofread_with_ai(articles)
         if not chosen:
-            print("AI returnerade tomt – använder de 2 första artiklarna som backup.")
+            print("AI returnerade tomt – använder de 3 första artiklarna som backup.")
             chosen = [
                 {"title": a["title"].rstrip("."), "summary": a["summary"]}
-                for a in articles[:2]
+                for a in articles[:3]
             ]
         digest = format_digest(chosen)
 
