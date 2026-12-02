@@ -506,9 +506,8 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
             )
         elif rank_diff >= 6:
             p1 = (
-                f"{home_short} toppar eller ligger klart före i tabellen på plats {h_rank} "
-                f"medan {away_short} parkerar på plats {a_rank} i {league}. {home_short} går in "
-                f"som tydlig favorit inför nedsläpp."
+                f"{home_short} ligger på plats {h_rank} medan {away_short} återfinns på plats {a_rank} "
+                f"i {league}. {home_short} kliver in som tydlig favorit på hemmaplan."
             )
         elif rank_diff <= -6:
             p1 = (
@@ -575,13 +574,21 @@ def _pick_groq_model(preferred_model: str) -> str:
             m for m in raw_models
             if not any(b in m.lower() for b in blocked_substrings)
         ]
+        print("Tillgängliga Groq-chatmodeller:", ", ".join(chat_models))
         if not chat_models:
             return preferred_model
         if preferred_model in chat_models:
             return preferred_model
-        for candidate in chat_models:
-            if any(k in candidate.lower() for k in ("llama-3.3", "llama-3.1", "llama", "qwen", "mistral", "gemma")):
-                return candidate
+
+        def model_rank(name: str) -> int:
+            low = name.lower()
+            if any(k in low for k in ("120b", "70b", "72b", "qwq", "gpt-oss", "deepseek-r1")):
+                return 0
+            if any(k in low for k in ("32b", "27b", "24b", "17b", "versatile", "large")):
+                return 1
+            return 2
+
+        chat_models.sort(key=model_rank)
         return chat_models[0]
     except Exception:
         return preferred_model
@@ -616,25 +623,30 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     )
 
     prompt = (
-        f"Skriv en kort och rapp inför-matchen-text (cirka 130–170 ord) på svenska inför "
-        f"{home_short} – {away_short} i {league} ({match['start_time']}).\n"
-        "Skriv rakt, sakligt och naturligt för en Discord-kanal – som ett kort, träffsäkert "
-        "inlägg från en hockeykunnig kompis/skribent utan klyschor eller uppstyltat språk.\n"
+        f"Skriv en kort, naturlig och välskriven inför-matchen-text (120–160 ord) på idiomatisk svenska "
+        f"inför {home_short} – {away_short} i {league} ({match['start_time']}).\n\n"
         "REGLER:\n"
-        "1. Använd ENBART fakta som står under Fakta nedan. Hitta ALDRIG på tabellplaceringar, "
-        "antal omgångar, skott, målvaktsstatistik, powerplay eller spelarroller som inte står där.\n"
-        "2. Anpassa vinkeln efter tabellläget: om det skiljer stort i tabellplacering (t.ex. topp mot "
-        "botten), lyft tydligt fram vem som går in som favorit och vad som krävs för att skräll ska ske – "
-        "skriv inte urvattnade floskler som att 'det lag som sätter standarden får grepp'.\n"
-        "3. Skriv inte slaskfraser som 'Vi ses i chatten' eller 'Vi låter pucken tala'.\n"
+        "1. Skriv enkel, rak och felfri svenska utan svengelska eller påhittade ord.\n"
+        "2. Använd ENBART uppgifterna under Fakta. Hitta inte på statistik, omgångar eller spelarroller.\n"
+        "3. Upprepa inte samma poäng i varje stycke. Om ett lag leder stort i tabellen, konstatera det kort "
+        "i första stycket och fokusera sedan på vad som faktiskt blir avgörande på isen.\n"
         "4. Använd korrekt svensk genitiv (t.ex. 'AIK:s', 'Skellefteå AIK:s').\n\n"
-        f"Börja med exakt denna rubrik:\n"
+        "EXEMPEL PÅ TON OCH LÄNGD:\n"
+        "**Omgångens match (SHL): Skellefteå AIK – HV71 (2026-11-28 19:00)** 🏒\n\n"
+        "**Läget i tabellen**\n"
+        "Skellefteå AIK toppar tabellen på plats 1 med 48 poäng medan HV71 ligger på plats 13 med 21 poäng. "
+        "Det mesta talar för hemmalaget, men HV71 har varit tighta i spelet utan puck den senaste tiden.\n\n"
+        "**Nyckelspelare & formkoll**\n"
+        "Hos Skellefteå AIK sticker Oscar Lindberg (24 poäng) ut offensivt, medan Jonathan Ang driver HV71:s anfallsspel.\n\n"
+        "**Matchen i matchen**\n"
+        "För HV71 gäller det att hålla sig borta från utvisningsbåset och stänga mittzonen. Klarar inte gästerna "
+        "det kommer Skellefteå AIK:s tempo och powerplay att fälla avgörandet.\n\n"
+        "NU ÄR DET DIN TUR – ANVÄND EXAKT DENNA STRUKTUR:\n"
         f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒\n\n"
-        f"Använd exakt dessa tre rubriker:\n"
-        f"**Läget i tabellen**\n"
+        "**Läget i tabellen**\n"
         f"{second_heading}\n"
-        f"**Matchen i matchen**\n\n"
-        f"Fakta:\n"
+        "**Matchen i matchen**\n\n"
+        "FAKTA:\n"
         f"- Hemmalag: {home_short} ({home_stat_obj['summary'] or 'tabellinfo saknas'})\n"
         f"- Bortalag: {away_short} ({away_stat_obj['summary'] or 'tabellinfo saknas'})\n"
         f"- Poängspelare {home_short}: {leaders_home_str}\n"
@@ -651,7 +663,7 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
     payload = {
         "model": model_name,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.65,
+        "temperature": 0.45,
     }
 
     try:
