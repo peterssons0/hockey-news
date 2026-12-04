@@ -20,12 +20,14 @@ STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 LEAGUES = [
     {
         "name": "SHL",
+        "color": 15105570,
         "schedule_url": "https://stats.swehockey.se/ScheduleAndResults/Schedule/20961",
         "standings_url": "https://stats.swehockey.se/ScheduleAndResults/Standings/20961",
         "scoring_url": "https://stats.swehockey.se/Players/Statistics/ScoringLeaders/20961",
     },
     {
         "name": "HockeyAllsvenskan",
+        "color": 3447003,
         "schedule_url": "https://stats.swehockey.se/ScheduleAndResults/Schedule/20962",
         "standings_url": "https://stats.swehockey.se/ScheduleAndResults/Standings/20962",
         "scoring_url": "https://stats.swehockey.se/Players/Statistics/ScoringLeaders/20962",
@@ -133,6 +135,7 @@ def clean_generated_text(text):
     )
     text = re.sub(r"\b(Expressen Hockey|Hockeysverige|Sportbladet Hockey|Sportbladet|HockeyNews|SVT Sport)\b", "", text, flags=re.I)
     text = re.sub(r"\bLeksands\b(?!\s+(IF|målvakt|back|forward|tränare|kapten|powerplay|boxplay|defensiv|offensiv|form|fans|supportrar|lag))", "Leksand", text)
+    text = re.sub(r"\bÖstersunds\b(?!\s+(IK|målvakt|back|forward|tränare|kapten|lag))", "Östersund", text)
     text = re.sub(r"\bnedsläppszonen\b", "kvalstrecket", text, flags=re.I)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
@@ -148,6 +151,7 @@ def short_team_name(team_name):
         "björklöven": "Björklöven",
         "skellefteå": "Skellefteå AIK",
         "leksand": "Leksand",
+        "östersund": "Östersund",
         "modo": "MoDo",
         "södertälje": "Södertälje",
         "oskarshamn": "Oskarshamn",
@@ -237,7 +241,6 @@ def text_mentions_team(text, team_name):
 
 
 def parse_valid_score(cell_str):
-    """Returnerar (hg, ag) endast om cellen är ett riktigt matchresultat (t.ex. '3 - 2'), aldrig datum som '3-2027'."""
     m = re.match(r"^(\d{1,2})\s*[-–]\s*(\d{1,2})$", cell_str.strip())
     if not m:
         return None
@@ -350,13 +353,15 @@ def fetch_league_schedule_data(league_cfg):
     return upcoming, played
 
 
-def summarize_team_form(team_name, played_matches, limit=5):
+def summarize_team_form_and_splits(team_name, played_matches, limit=5):
+    """Räknar ut lagets senaste 5 resultat samt hemma- och bortafacit under säsongen."""
     team_games = [
         g for g in played_matches
         if text_mentions_team(g["home"], team_name) or text_mentions_team(g["away"], team_name)
     ]
     if not team_games:
-        return ""
+        return "", "", ""
+
     recent = team_games[-limit:]
     letters = []
     for g in recent:
@@ -371,7 +376,18 @@ def summarize_team_form(team_name, played_matches, limit=5):
     gf_l = last["hg"] if is_home_last else last["ag"]
     ga_l = last["ag"] if is_home_last else last["hg"]
     last_verb = "vinst" if gf_l > ga_l else "förlust"
-    return f"Senaste {len(letters)}: {'-'.join(letters)} (senast {gf_l}–{ga_l} {last_verb} mot {opp})"
+    form_str = f"{'-'.join(letters)} (senast {gf_l}–{ga_l} {last_verb} mot {opp})"
+
+    home_games = [g for g in team_games if text_mentions_team(g["home"], team_name)]
+    away_games = [g for g in team_games if text_mentions_team(g["away"], team_name)]
+    hw = sum(1 for g in home_games if g["hg"] > g["ag"])
+    hl = len(home_games) - hw
+    aw = sum(1 for g in away_games if g["ag"] > g["hg"])
+    al = len(away_games) - aw
+
+    home_rec = f"Hemma: {hw}V–{hl}F" if home_games else ""
+    away_rec = f"Borta: {aw}V–{al}F" if away_games else ""
+    return form_str, home_rec, away_rec
 
 
 def summarize_head_to_head(home_team, away_team, played_matches):
@@ -386,7 +402,7 @@ def summarize_head_to_head(home_team, away_team, played_matches):
         f"{short_team_name(g['home'])}–{short_team_name(g['away'])} {g['hg']}–{g['ag']} ({g['date']})"
         for g in h2h[-2:]
     ]
-    return "Tidigare möten: " + ", ".join(parts)
+    return ", ".join(parts)
 
 
 def fetch_team_standings(standings_url):
@@ -462,20 +478,20 @@ def get_team_stat_obj(team_name, standings_rows):
     for row in standings_rows:
         if text_mentions_team(row["team"], team_name) or text_mentions_team(team_name, row["team"]):
             rank = row["rank"]
-            parts = [f"plats {rank}"]
+            parts = [f"Plats {rank}"]
             if row.get("gp") is not None:
                 parts.append(f"{row['gp']} matcher")
             if row.get("pts") is not None:
                 parts.append(f"{row['pts']} poäng")
             if row.get("goals"):
-                parts.append(f"målskillnad {row['goals']}")
+                parts.append(f"mål {row['goals']}")
             return {
                 "found": True,
                 "rank": rank,
                 "gp": row.get("gp"),
                 "pts": row.get("pts"),
                 "goals": row.get("goals", ""),
-                "summary": ", ".join(parts),
+                "summary": " • ".join(parts),
             }
     return {"found": False, "rank": None, "gp": None, "pts": None, "goals": "", "summary": ""}
 
@@ -537,7 +553,7 @@ def find_team_top_players(team_name, players, limit=2):
     out = []
     for p in team_players[:limit]:
         nice_name = format_player_name(p["name"])
-        out.append(f"{nice_name} ({p['tp']} poäng, {p['g']}+{p['a']})")
+        out.append(f"{nice_name} ({p['tp']}p, {p['g']}+{p['a']})")
     return out
 
 
@@ -682,18 +698,20 @@ def _pick_groq_model(preferred_model: str) -> str:
         return preferred_model
 
 
-def generate_short_take(home_short, away_short, league, facts_str):
+def generate_match_narrative(home_short, away_short, league, facts_str):
+    """Genererar en fyllig, välskriven inför-text (3–4 meningar, 65–95 ord) grundad strikt i fakta."""
     if not GROQ_API_KEY:
         return ""
 
     prompt = (
-        f"Skriv en kort, slagkraftig sportslig analys på **2 korta meningar (max 45 ord)** "
-        f"inför {home_short} – {away_short} i {league}.\n\n"
+        f"Du är hockeyredaktör. Skriv en välformulerad, engagerande och 100 % faktatrogen inför-matchen-text "
+        f"på **3–4 meningar (ca 70–95 ord)** inför {home_short} – {away_short} i {league}.\n\n"
         "STRIKTA REGLER:\n"
-        "- UPPREPA INTE tabellplacering, antal spelade matcher eller V-F-sekvensen (de står redan i punktlistan ovanför).\n"
-        "- Nämn inga kommunbeslut, hyror eller icke-sportsliga nyheter.\n"
-        "- Lyft enbart vad som står på spel sportsligt (t.ex. revansch från tidigare möte, formtrend, poängkungar eller skadeläge).\n"
-        "- Inga rubriker, inga punktlistor, inga klyschor.\n\n"
+        "- Rabbla INTE bara upp siffrorna från fälten – väv ihop dem till en levande sportslig analys (vad som står på spel i tabellen, hemma-/bortastyrka, formtrend, revanschlusta från tidigare möte eller aktuella nyheter).\n"
+        "- Använd ENBART fakta som finns under FAKTA nedan. Hitta ALDRIG på skador, spelare eller statistik.\n"
+        "- Nämn inga spelare eller 'poängkungar' om inte konkreta spelarnamn står under FAKTA.\n"
+        "- Nämn inga tidningar, sajter eller icke-sportsliga nyheter.\n"
+        "- Inga rubriker och inga punktlistor – bara ett välskrivet, sammanhängande stycke.\n\n"
         f"FAKTA:\n{facts_str}"
     )
 
@@ -708,7 +726,7 @@ def generate_short_take(home_short, away_short, league, facts_str):
             json={
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.25,
+                "temperature": 0.3,
             },
             timeout=20,
         )
@@ -720,73 +738,81 @@ def generate_short_take(home_short, away_short, league, facts_str):
         return ""
 
 
-def build_match_post(match, quotes, home_stat_obj, away_stat_obj, home_leaders, away_leaders, home_form, away_form, h2h_str):
+def build_match_embed(
+    match, league_color, quotes, home_stat_obj, away_stat_obj,
+    home_leaders, away_leaders, home_form, away_form,
+    home_rec, away_rec, h2h_str
+):
     home_short = short_team_name(match["home"])
     away_short = short_team_name(match["away"])
     league = match["league"]
 
     facts_lines = [
-        f"- {home_short}: {home_stat_obj['summary'] or 'tabellinfo saknas'}",
-        f"- {away_short}: {away_stat_obj['summary'] or 'tabellinfo saknas'}",
+        f"- Hemmalag {home_short}: {home_stat_obj['summary'] or 'tabellinfo saknas'}"
+        + (f", {home_rec}" if home_rec else "")
+        + (f", form {home_form}" if home_form else ""),
+        f"- Bortalag {away_short}: {away_stat_obj['summary'] or 'tabellinfo saknas'}"
+        + (f", {away_rec}" if away_rec else "")
+        + (f", form {away_form}" if away_form else ""),
     ]
-    if home_form:
-        facts_lines.append(f"- Form {home_short}: {home_form}")
-    if away_form:
-        facts_lines.append(f"- Form {away_short}: {away_form}")
     if h2h_str:
-        facts_lines.append(f"- {h2h_str}")
+        facts_lines.append(f"- Tidigare möten denna säsong: {h2h_str}")
     if home_leaders:
-        facts_lines.append(f"- Poängbäst {home_short}: {', '.join(home_leaders)}")
+        facts_lines.append(f"- Poängbästa spelare {home_short}: {', '.join(home_leaders)}")
     if away_leaders:
-        facts_lines.append(f"- Poängbäst {away_short}: {', '.join(away_leaders)}")
+        facts_lines.append(f"- Poängbästa spelare {away_short}: {', '.join(away_leaders)}")
     if quotes:
         for q in quotes[:2]:
-            facts_lines.append(f"- Sportnyhet: {q['title']} – {q['summary'][:200]}")
+            facts_lines.append(f"- Aktuell sportnyhet: {q['title']} – {q['summary'][:220]}")
 
     facts_str = "\n".join(facts_lines)
-    ai_take = generate_short_take(home_short, away_short, league, facts_str)
+    narrative = generate_match_narrative(home_short, away_short, league, facts_str)
 
-    lines = [
-        f"**Omgångens match ({league}): {home_short} – {away_short} ({match['start_time']})** 🏒",
-        "",
-        "**Tabell & form**",
-        f"• **{home_short}:** {home_stat_obj['summary'] or 'Tabellinfo saknas'}" + (f" | {home_form}" if home_form else ""),
-        f"• **{away_short}:** {away_stat_obj['summary'] or 'Tabellinfo saknas'}" + (f" | {away_form}" if away_form else ""),
+    home_lines = [home_stat_obj["summary"] or "Tabellinfo saknas"]
+    if home_rec:
+        home_lines.append(f"🏟️ {home_rec}")
+    if home_form:
+        home_lines.append(f"📈 Form: {home_form}")
+    if home_leaders:
+        home_lines.append(f"⭐ {', '.join(home_leaders)}")
+
+    away_lines = [away_stat_obj["summary"] or "Tabellinfo saknas"]
+    if away_rec:
+        away_lines.append(f"🚌 {away_rec}")
+    if away_form:
+        away_lines.append(f"📈 Form: {away_form}")
+    if away_leaders:
+        away_lines.append(f"⭐ {', '.join(away_leaders)}")
+
+    fields = [
+        {"name": f"🏠 {home_short}", "value": "\n".join(home_lines), "inline": True},
+        {"name": f"✈️ {away_short}", "value": "\n".join(away_lines), "inline": True},
     ]
 
     if h2h_str:
-        lines.append(f"• **{h2h_str}**")
+        fields.append({"name": "⚔️ Tidigare möten", "value": h2h_str, "inline": False})
 
-    if home_leaders or away_leaders:
-        lines.append("")
-        lines.append("**Poängbäst i lagen**")
-        if home_leaders:
-            lines.append(f"• **{home_short}:** {', '.join(home_leaders)}")
-        if away_leaders:
-            lines.append(f"• **{away_short}:** {', '.join(away_leaders)}")
+    embed = {
+        "author": {"name": f"🏒 OMGÅNGENS MATCH • {league.upper()}"},
+        "title": f"{home_short} – {away_short}",
+        "color": league_color,
+        "fields": fields,
+        "footer": {"text": f"Nedsläpp {match['start_time']} • Swehockey & hockeynyheter"},
+    }
 
-    if ai_take:
-        lines.append("")
-        lines.append("**Inför nedsläpp**")
-        lines.append(ai_take)
+    if narrative:
+        embed["description"] = narrative
 
-    return "\n".join(lines)
+    return embed
 
 
-def post_to_channel(content):
+def post_embed_to_channel(embed):
     webhook = (MATCH_WEBHOOK_URL or "").strip()
     if not webhook:
         print("Varning: ingen webhook satt för matchanalys.")
         return False
-    content = (content or "").strip()
-    if not content:
-        return False
-    if len(content) > 1950:
-        content = content[:1947].rsplit(" ", 1)[0] + "…"
-        if content.count("**") % 2 != 0:
-            content += "**"
     try:
-        r = requests.post(webhook, json={"content": content}, timeout=15)
+        r = requests.post(webhook, json={"embeds": [embed]}, timeout=15)
         if not r.ok:
             print(f"Discord HTTP {r.status_code}: {r.text[:400]}")
             return False
@@ -844,17 +870,20 @@ def run():
         away_stat_obj = get_team_stat_obj(best_match["away"], standings_rows)
         home_leaders = find_team_top_players(best_match["home"], scoring_players, limit=2)
         away_leaders = find_team_top_players(best_match["away"], scoring_players, limit=2)
-        home_form = summarize_team_form(best_match["home"], played, limit=5)
-        away_form = summarize_team_form(best_match["away"], played, limit=5)
+        home_form, home_rec, _ = summarize_team_form_and_splits(best_match["home"], played, limit=5)
+        away_form, _, away_rec = summarize_team_form_and_splits(best_match["away"], played, limit=5)
         h2h_str = summarize_head_to_head(best_match["home"], best_match["away"], played)
 
         quotes = find_matching_quotes(best_match["home"], best_match["away"], articles)
 
-        msg = build_match_post(
-            best_match, quotes, home_stat_obj, away_stat_obj,
-            home_leaders, away_leaders, home_form, away_form, h2h_str
+        embed = build_match_embed(
+            best_match, league_cfg["color"], quotes,
+            home_stat_obj, away_stat_obj,
+            home_leaders, away_leaders,
+            home_form, away_form,
+            home_rec, away_rec, h2h_str
         )
-        if post_to_channel(msg):
+        if post_embed_to_channel(embed):
             state["matches"].append(best_match["key"])
             state["rounds_posted"].append(round_token)
             seen_set.add(best_match["key"])
