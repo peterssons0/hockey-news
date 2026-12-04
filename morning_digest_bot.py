@@ -31,8 +31,10 @@ HA_CLUBS = [
 ]
 
 HARD_EXCLUDE = [
-    "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl", "u18",
-    "fann kärleken", "kärlekslycka", "lagfesten", "bröllop", "bebislycka",
+    "nhl", "ahl", "stanley cup", "tre kronor", "jvm", "u20", "u18",
+    "damkronorna", "sdhl", "fann kärleken", "kärlekslycka",
+    "lagfesten", "bröllop", "bebislycka", "sillyrummet", "silly-svepet",
+    "krönika", "betyg", "podden", "studio",
 ]
 
 SWEDISH_MONTHS = {
@@ -57,7 +59,7 @@ def load_state():
 
 
 def save_state(state):
-    state["sent_links"] = state.get("sent_links", [])[-100:]
+    state["sent_links"] = state.get("sent_links", [])[-150:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, ensure_ascii=False)
 
@@ -74,19 +76,22 @@ def clean_text(raw):
 
 
 def is_filtered_out(title, summary, link):
-    """Filtrerar bort låsta plus-artiklar (✓), speltips/rekar och tunna texter."""
+    """Filtrerar bort låsta plus-artiklar (✓), speltips/rekar, samlingsartiklar och tunna texter."""
     combined = f"{title} {summary}"
     lowered = f"{combined} {link}".lower()
     if "✓" in combined or "✔" in combined:
+        return True
+    if title.count("•") >= 2:
         return True
     if any(w in lowered for w in [
         "systemförslag", "stryktipset", "powerplay-tips",
         "bomben-tips", "svenska spel", "speltips", "oddset",
         "/speltips/", "bara kan sluta på ett sätt enligt mig",
         "kvällens rek", "dagens dubbel", "målsnålt", "över/under",
+        "sillyrummet", "silly-svepet",
     ]):
         return True
-    if len(summary.strip()) < 45:
+    if len(summary.strip()) < 50:
         return True
     return False
 
@@ -124,14 +129,19 @@ def detect_league_and_relevance(title, summary, link, tags_text, default_league)
     return False, ""
 
 
-def collect_recent_articles(sent_links, hours_back=30):
+def collect_recent_articles(sent_links, hours_back=28):
     cutoff = now_stockholm() - timedelta(hours=hours_back)
     articles = []
     seen_titles = set()
     sent_set = set(sent_links)
 
     for feed_info in RSS_FEEDS:
-        feed = feedparser.parse(feed_info["url"])
+        try:
+            feed = feedparser.parse(feed_info["url"])
+        except Exception as exc:
+            print(f"Kunde inte läsa {feed_info['source']}: {exc}")
+            continue
+
         for entry in feed.entries[:100]:
             pub_dt = entry_stockholm_dt(entry)
             if not pub_dt or pub_dt < cutoff:
@@ -168,7 +178,7 @@ def collect_recent_articles(sent_links, hours_back=30):
 
 
 def preserve_original_proper_nouns(text, orig_title, orig_summary):
-    """Återställer egennamn från originalet och harmoniserar stavning om rubrik och ingress skiljer sig (t.ex. Tristen/Tristan)."""
+    """Återställer egennamn från originalet och harmoniserar stavning om rubrik och ingress skiljer sig."""
     title_caps = re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_title)
     orig_caps = title_caps + re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_summary)
     orig_set = set(orig_caps)
@@ -188,6 +198,35 @@ def preserve_original_proper_nouns(text, orig_title, orig_summary):
     return re.sub(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", repl, text)
 
 
+def _pick_groq_model(preferred_model: str) -> str:
+    blocked_substrings = ("guard", "whisper", "playai", "tts", "embedding")
+    if not GROQ_API_KEY:
+        return preferred_model
+    try:
+        r = requests.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            timeout=10,
+        )
+        if not r.ok:
+            return preferred_model
+        raw_models = [m.get("id", "") for m in r.json().get("data", []) if m.get("id")]
+        chat_models = [
+            m for m in raw_models
+            if not any(b in m.lower() for b in blocked_substrings)
+        ]
+        if not chat_models:
+            return preferred_model
+        if preferred_model in chat_models:
+            return preferred_model
+        for candidate in chat_models:
+            if any(k in candidate.lower() for k in ("120b", "70b", "qwen", "llama")):
+                return candidate
+        return chat_models[0]
+    except Exception:
+        return preferred_model
+
+
 def select_and_proofread_with_ai(articles):
     if not GROQ_API_KEY:
         print("Varning: GROQ_API_KEY saknas!")
@@ -195,28 +234,29 @@ def select_and_proofread_with_ai(articles):
 
     pool = articles[:35]
     articles_block = "\n\n".join(
-        f"[{i}] [{a['league']}] ({a['source']}) Rubrik: {a['title']}\nIngress: {a['summary'][:360]}"
+        f"[{i}] [{a['league']}] ({a['source']}) Rubrik: {a['title']}\nIngress: {a['summary'][:380]}"
         for i, a in enumerate(pool)
     )
 
-    prompt = f"""Du är sportredaktör för en svensk hockey-Discord som följer SHL och HockeyAllsvenskan.
-Din uppgift är att välja ut **2 till 4 unika, rena nyhetsartiklar** från listan nedan (hellre 2–3 vassa nyheter än att fylla ut med svaga) och polera språket i rubrik och sammanfattning så det flyter naturligt på svenska.
+    prompt = f"""Du är sportredaktör för en svensk hockey-Discord som ENDAST följer SHL och HockeyAllsvenskan.
+Välj ut **2 till 4 unika, rena sportnyheter** från listan nedan (hellre 2–3 helt säkra nyheter än att fylla ut med svaga) och sammanfatta varje vald nyhet på 100 % faktatrogen, felfri svenska.
 
 STRIKTA URVALSREGLER:
-1. **ALDRIG SAMMA HÄNDELSE TVÅ GÅNGER:** Om flera artiklar handlar om samma tränarbyte, samma match eller samma spelare, välj ENDAST den bästa och hoppa över resten. Sätt ett kort `topic_key` (t.ex. `"djurgarden_tranare"`, `"aik_skada"`) — varje `topic_key` får bara förekomma en gång.
-2. **NOLL SKVALLER, SPELTIPS ELLER KRÖNIKOR:** Välj ALDRIG artiklar om kärlek, relationer, fest, privatliv, speltips/odds eller personliga matchtips ("enligt mig") — även om det innebär att du bara väljer 2 artiklar totalt.
-3. **SPRIDNING & HOCKEYALLSVENSKAN:** Blanda mellan olika klubbar och försök få med minst 1–2 artiklar märkta `[HockeyAllsvenskan]` när det finns bra sportsliga nyheter därifrån (skador, värvningar, formkriser, matchresultat).
+1. **ALDRIG SAMMA HÄNDELSE TVÅ GÅNGER:** Om flera artiklar handlar om samma match, samma tränare eller samma spelare, välj ENDAST den bästa och hoppa över resten. Sätt ett unikt `topic_key` (t.ex. `"djurgarden_tranare"`, `"aik_match"`).
+2. **NOLL SKVALLER, SPELTIPS, KRÖNIKOR ELLER NHL-NYHETER:** Hoppa över artiklar om privatliv, spelare som redan spelar i NHL/utomlands utan ny SHL/HA-övergång, speltips, krönikor eller poddar.
+3. **SPRIDNING:** Blanda klubbar och försök få med minst 1–2 artiklar märkta `[HockeyAllsvenskan]` när det finns bra nyheter därifrån.
 
-SPRÅK- & FAKTA-REGEL (MYCKET VIKTIGT):
-- Skriv **2–3 korta, flytande och grammatiskt korrekta meningar** på ren svenska baserat ENBART på fakta som står i rubrik och ingress. Rätta eventuella trasiga meningar (t.ex. "Tisdagen klev därmed" -> "På tisdagen klev").
-- **RÖR ALDRIG PERSONNAMN OCH KLUBBNAMN:** Ändra aldrig stavningen på något namn (t.ex. "Tristen" får ALDRIG ändras till "Tristan").
-- **HITTA ALDRIG PÅ FAKTA:** Lägg inte till något som inte står i texten, ändra inte tidsramar ("året ut" måste förbli "året ut") och gissa inga spelarroller.
+STRIKTA FAKTA- & SPRÅKREGLER (NOLL TOLERANS FÖR FEL):
+- Skriv **2 korta, raka meningar** per nyhet baserat **ENBART** på det som uttryckligen står i rubrik och ingress.
+- **LÄGG ALDRIG TILL NÅGOT EGET:** Gissa aldrig matchresultat, målskyttar, tabellplaceringar, skadetider eller orsaker som inte står i källtexten.
+- **BLANDA ALDRIG IHOP LAG ELLER SPELARE:** Dubbelkolla att rätt klubb kopplas till rätt händelse (t.ex. vem som vann och vem som förlorade).
+- **RÖR ALDRIG NAMNSTAVNINGAR:** Behåll exakt samma stavning på alla spelar- och klubbnamn som i originaltexten.
 
 Svara ENDAST med giltig JSON i exakt detta format:
 {{
   "items": [
-    {{"index": 0, "topic_key": "djurgarden_tranare", "title": "Rubrik", "summary": "Snyggt skriven sammanfattning"}},
-    {{"index": 4, "topic_key": "aik_skada", "title": "Rubrik", "summary": "Snyggt skriven sammanfattning"}}
+    {{"index": 0, "topic_key": "djurgarden_tranare", "title": "Rubrik", "summary": "Kort och faktatrogen sammanfattning"}},
+    {{"index": 4, "topic_key": "aik_skada", "title": "Rubrik", "summary": "Kort och faktatrogen sammanfattning"}}
   ]
 }}
 
@@ -224,15 +264,16 @@ Artiklar:
 {articles_block}
 """
 
+    model_name = _pick_groq_model("openai/gpt-oss-120b")
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "Content-Type": "application/json",
     }
     payload = {
-        "model": "openai/gpt-oss-120b",
+        "model": model_name,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.1,
+        "temperature": 0.0,
         "response_format": {"type": "json_object"},
     }
 
@@ -320,8 +361,8 @@ def run():
         print(f"Morgonbriefing för {today_str} är redan postad.")
         return
 
-    articles = collect_recent_articles(state.get("sent_links", []), hours_back=30)
-    print(f"Hittade {len(articles)} relevanta artiklar senaste 30 timmarna.")
+    articles = collect_recent_articles(state.get("sent_links", []), hours_back=28)
+    print(f"Hittade {len(articles)} relevanta artiklar senaste 28 timmarna.")
 
     used_links = []
     if not articles:
