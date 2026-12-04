@@ -841,7 +841,7 @@ def run():
         best_match = ranked[0]
 
         hrs_left = hours_until_match(best_match["start_time"])
-        if hrs_left > 4.5:
+        if hrs_left > 11.0:
             print(
                 f"[{league_name}] Nästa match är {best_match['home']} – {best_match['away']} "
                 f"({best_match['start_time']}), {hrs_left:.1f}h kvar – väntar till ~4h innan."
