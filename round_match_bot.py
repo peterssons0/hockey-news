@@ -55,14 +55,47 @@ INTERESTING_KEYWORDS = [
     "uppställning", "lineup", "vaktar", "kassen"
 ]
 
-WOMEN_EXCLUDE_TERMS = [
-    "sdhl", "damkronorna", "sde", "damernas", "damlag", "damhockey", "u18", "jvm"
+NON_SPORT_EXCLUDE_TERMS = [
+    "sdhl", "damkronorna", "sde", "damernas", "damlag", "damhockey", "u18", "jvm",
+    "hyreslättnad", "kommunen", "kommunfullmäktige", "arenaavtal", "bokslut",
+    "årsredovisning", "konkurs", "likvidation", "fann kärleken", "bröllop", "bebislycka"
 ]
 
 BETTING_EXCLUDE_TERMS = [
     "speltips", "systemförslag", "expertens", "svenska spel", "spelvärde",
     "spelvärd", "rekar", "odds", "stryktipset", "bomben", "lången", "annons"
 ]
+
+TEAM_ABBR_MAP = {
+    "skellefteå": ["skellefteå", "saik"],
+    "luleå": ["luleå", "lhf"],
+    "frölunda": ["frölunda", "fhc"],
+    "färjestad": ["färjestad", "fbk"],
+    "brynäs": ["brynäs", "bif"],
+    "björklöven": ["björklöven", "löven", "ifb"],
+    "hv71": ["hv71", "hv"],
+    "linköping": ["linköping", "lhc"],
+    "malmö": ["malmö", "mif"],
+    "rögle": ["rögle", "rbk"],
+    "timrå": ["timrå", "tik"],
+    "växjö": ["växjö", "vlh"],
+    "örebro": ["örebro", "öhk"],
+    "djurgården": ["djurgården", "djurgårdens", "dif"],
+    "leksand": ["leksand", "leksands", "lif"],
+    "modo": ["modo"],
+    "aik": ["aik"],
+    "södertälje": ["södertälje", "ssk"],
+    "karlskoga": ["karlskoga", "bik"],
+    "mora": ["mora", "mik"],
+    "västerås": ["västerås", "vik"],
+    "nybro": ["nybro", "nyb"],
+    "kalmar": ["kalmar", "khc"],
+    "almtuna": ["almtuna", "ais"],
+    "östersund": ["östersund", "öik"],
+    "oskarshamn": ["oskarshamn", "iko"],
+    "vimmerby": ["vimmerby", "vh"],
+    "visby": ["visby/roma", "visby", "vr"],
+}
 
 
 def now_stockholm():
@@ -101,7 +134,6 @@ def clean_generated_text(text):
     text = re.sub(r"\b(Expressen Hockey|Hockeysverige|Sportbladet Hockey|Sportbladet|HockeyNews|SVT Sport)\b", "", text, flags=re.I)
     text = re.sub(r"\bLeksands\b(?!\s+(IF|målvakt|back|forward|tränare|kapten|powerplay|boxplay|defensiv|offensiv|form|fans|supportrar|lag))", "Leksand", text)
     text = re.sub(r"\bnedsläppszonen\b", "kvalstrecket", text, flags=re.I)
-    text = re.sub(r"\bduel\b", "duell", text, flags=re.I)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
@@ -180,23 +212,19 @@ def split_game_teams(game_str):
 
 
 def team_search_terms(team_name):
+    low = team_name.lower().strip()
+    for key, terms in TEAM_ABBR_MAP.items():
+        if key in low or low in terms:
+            return terms
     cleaned = re.sub(
         r"\b(hc|if|ik|sk|hk|hf|bk|vikings|lakers|hockey|roma)\b",
         "",
-        team_name.lower(),
+        low,
     ).strip()
-    if "djurgården" in cleaned:
-        return ["djurgården", "djurgårdens", "dif"]
-    if "leksand" in cleaned:
-        return ["leksand", "leksands", "lif"]
-    if "björklöven" in cleaned:
-        return ["björklöven", "löven"]
-    if "visby" in cleaned:
-        return ["visby/roma", "visby"]
     if not cleaned:
-        return [team_name.lower()]
+        return [low]
     terms = {cleaned}
-    parts = [p for p in re.split(r"[\s/]+", cleaned) if len(p) >= 4 or p in ("aik", "modo")]
+    parts = [p for p in re.split(r"[\s/]+", cleaned) if len(p) >= 3]
     terms.update(parts)
     return list(terms)
 
@@ -208,8 +236,18 @@ def text_mentions_team(text, team_name):
     return False
 
 
+def parse_valid_score(cell_str):
+    """Returnerar (hg, ag) endast om cellen är ett riktigt matchresultat (t.ex. '3 - 2'), aldrig datum som '3-2027'."""
+    m = re.match(r"^(\d{1,2})\s*[-–]\s*(\d{1,2})$", cell_str.strip())
+    if not m:
+        return None
+    hg, ag = int(m.group(1)), int(m.group(2))
+    if hg > 25 or ag > 25:
+        return None
+    return hg, ag
+
+
 def fetch_league_schedule_data(league_cfg):
-    """Hämtar både kommande matcher och redan spelade resultat ur Swehockeys spelschema."""
     upcoming = []
     played = []
     now_dt = now_stockholm()
@@ -246,7 +284,7 @@ def fetch_league_schedule_data(league_cfg):
 
             time_val = ""
             game_val = ""
-            result_val = ""
+            score_pair = None
 
             for c in cells:
                 if re.match(r"^\d{1,2}:\d{2}$", c) and not time_val:
@@ -254,11 +292,13 @@ def fetch_league_schedule_data(league_cfg):
                 elif (
                     not game_val
                     and (" - " in c or " – " in c or " vs " in c)
-                    and not re.match(r"^\d+\s*-\s*\d+", c)
+                    and not re.match(r"^\d+\s*[-–]\s*\d+", c)
                 ):
                     game_val = c
-                elif re.match(r"^\d+\s*-\s*\d+", c) and not result_val:
-                    result_val = c
+                elif score_pair is None:
+                    parsed = parse_valid_score(c)
+                    if parsed is not None:
+                        score_pair = parsed
 
             if not game_val:
                 continue
@@ -270,17 +310,15 @@ def fetch_league_schedule_data(league_cfg):
             clock = time_val.zfill(5) if time_val else "19:00"
             sort_dt = f"{current_date} {clock}"
 
-            if result_val:
-                res_m = re.match(r"^(\d+)\s*-\s*(\d+)", result_val)
-                if res_m:
-                    played.append({
-                        "date": current_date,
-                        "sort_dt": sort_dt,
-                        "home": home,
-                        "away": away,
-                        "hg": int(res_m.group(1)),
-                        "ag": int(res_m.group(2)),
-                    })
+            if score_pair is not None:
+                played.append({
+                    "date": current_date,
+                    "sort_dt": sort_dt,
+                    "home": home,
+                    "away": away,
+                    "hg": score_pair[0],
+                    "ag": score_pair[1],
+                })
                 continue
 
             match_dt = parse_match_dt(current_date, clock)
@@ -313,7 +351,6 @@ def fetch_league_schedule_data(league_cfg):
 
 
 def summarize_team_form(team_name, played_matches, limit=5):
-    """Räknar ut lagets senaste 5 resultat direkt ur spelade matcher."""
     team_games = [
         g for g in played_matches
         if text_mentions_team(g["home"], team_name) or text_mentions_team(g["away"], team_name)
@@ -462,7 +499,7 @@ def fetch_scoring_leaders(scoring_url):
 
         for tr in soup.select("table tr"):
             cells = [clean_text(td.get_text(" ", strip=True)) for td in tr.select("td")]
-            if len(cells) < 7 or not re.match(r"^\d+$", cells[0]):
+            if len(cells) < 6 or not re.match(r"^\d+$", cells[0]):
                 continue
 
             name_val = cells[1]
@@ -549,7 +586,7 @@ def load_recent_articles():
             if "✓" in summary or "✓" in title:
                 continue
             combined = f"{title} {summary}".lower()
-            if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", combined) for w in WOMEN_EXCLUDE_TERMS):
+            if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", combined) for w in NON_SPORT_EXCLUDE_TERMS):
                 continue
             if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", combined) for w in BETTING_EXCLUDE_TERMS):
                 continue
@@ -646,17 +683,17 @@ def _pick_groq_model(preferred_model: str) -> str:
 
 
 def generate_short_take(home_short, away_short, league, facts_str):
-    """Genererar ENDAST ett kort, sakligt 2–3 meningars analytiskt svep (max ~55 ord)."""
     if not GROQ_API_KEY:
         return ""
 
     prompt = (
-        f"Skriv ett kort, vasst och 100 % faktatroget inför-svep på **2–3 meningar (max 55 ord)** "
+        f"Skriv en kort, slagkraftig sportslig analys på **2 korta meningar (max 45 ord)** "
         f"inför {home_short} – {away_short} i {league}.\n\n"
-        "REGLER:\n"
-        "- Inga rubriker, inga punktlistor, inga klyschor ('nedsläppszonen', 'playoff-jakten', 'publikfördel').\n"
-        "- Använd ENBART konkreta fakta ur FAKTA nedan (tabellläge, formkurva, inbördes möten, poängspelare eller nyhetsnotiser).\n"
-        "- Skriv felfri svenska (klubben heter 'Leksand', genitiv 'Leksands').\n\n"
+        "STRIKTA REGLER:\n"
+        "- UPPREPA INTE tabellplacering, antal spelade matcher eller V-F-sekvensen (de står redan i punktlistan ovanför).\n"
+        "- Nämn inga kommunbeslut, hyror eller icke-sportsliga nyheter.\n"
+        "- Lyft enbart vad som står på spel sportsligt (t.ex. revansch från tidigare möte, formtrend, poängkungar eller skadeläge).\n"
+        "- Inga rubriker, inga punktlistor, inga klyschor.\n\n"
         f"FAKTA:\n{facts_str}"
     )
 
@@ -671,7 +708,7 @@ def generate_short_take(home_short, away_short, league, facts_str):
             json={
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.2,
+                "temperature": 0.25,
             },
             timeout=20,
         )
@@ -704,7 +741,7 @@ def build_match_post(match, quotes, home_stat_obj, away_stat_obj, home_leaders, 
         facts_lines.append(f"- Poängbäst {away_short}: {', '.join(away_leaders)}")
     if quotes:
         for q in quotes[:2]:
-            facts_lines.append(f"- Nyhet: {q['title']} – {q['summary'][:220]}")
+            facts_lines.append(f"- Sportnyhet: {q['title']} – {q['summary'][:200]}")
 
     facts_str = "\n".join(facts_lines)
     ai_take = generate_short_take(home_short, away_short, league, facts_str)
