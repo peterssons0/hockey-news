@@ -658,7 +658,7 @@ def build_clean_fallback(match, quotes, home_stat_obj, away_stat_obj, home_leade
 
 
 def _pick_groq_model(preferred_model: str) -> str:
-    blocked_substrings = ("guard", "whisper", "playai", "tts", "embedding")
+    blocked_substrings = ("guard", "whisper", "playai", "tts", "embedding", "orpheus")
     if not GROQ_API_KEY:
         return preferred_model
     try:
@@ -682,9 +682,9 @@ def _pick_groq_model(preferred_model: str) -> str:
 
         def model_rank(name: str) -> int:
             low = name.lower()
-            if any(k in low for k in ("120b", "70b", "72b", "qwq", "gpt-oss", "deepseek-r1")):
+            if any(k in low for k in ("120b", "70b", "72b", "qwq", "deepseek-r1")):
                 return 0
-            if any(k in low for k in ("32b", "27b", "24b", "17b", "versatile", "large")):
+            if any(k in low for k in ("32b", "27b", "24b", "20b", "17b", "versatile", "large")):
                 return 1
             return 2
 
@@ -791,16 +791,23 @@ def generate_match_reflection(match, quotes, home_stat_obj, away_stat_obj, home_
 
 
 def post_to_channel(content):
-    if not MATCH_WEBHOOK_URL:
+    webhook = (MATCH_WEBHOOK_URL or "").strip()
+    if not webhook:
         print("Varning: ingen webhook satt för matchanalys.")
         return False
-    if len(content) > 1980:
-        content = content[:1977].rsplit(" ", 1)[0] + "…"
+    content = (content or "").strip()
+    if not content:
+        print("Varning: tom matchanalys, hoppar över postning.")
+        return False
+    if len(content) > 1950:
+        content = content[:1947].rsplit(" ", 1)[0] + "…"
         if content.count("**") % 2 != 0:
             content += "**"
     try:
-        r = requests.post(MATCH_WEBHOOK_URL, json={"content": content}, timeout=15)
-        r.raise_for_status()
+        r = requests.post(webhook, json={"content": content}, timeout=15)
+        if not r.ok:
+            print(f"Discord HTTP {r.status_code}: {r.text[:400]}")
+            return False
         return True
     except Exception as exc:
         print(f"Kunde inte posta matchanalys till Discord: {exc}")
