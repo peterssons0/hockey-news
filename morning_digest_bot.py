@@ -354,25 +354,35 @@ def post_digest_embed(digest_text, today_date):
 
 def run():
     state = load_state()
-    today = now_stockholm().date()
+    now = now_stockholm()
+    today = now.date()
     today_str = today.strftime("%Y-%m-%d")
+
+    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    if not is_manual and now.hour >= 12:
+        print(f"Klockan är {now.strftime('%H:%M')} (efter 12:00) – hoppar över försenad morgonkoll.")
+        return
 
     if state.get("last_posted_for_date") == today_str:
         print(f"Morgonbriefing för {today_str} är redan postad.")
         return
 
-    articles = collect_recent_articles(state.get("sent_links", []), hours_back=28)
-    print(f"Hittade {len(articles)} relevanta artiklar senaste 28 timmarna.")
+    articles = collect_recent_articles(state.get("sent_links", []), hours_back=26)
+    print(f"Hittade {len(articles)} relevanta artiklar senaste 26 timmarna.")
 
     used_links = []
     if not articles:
         digest = "God morgon! Det var helt lugnt på SHL- och HockeyAllsvenskan-fronten senaste dygnet."
     else:
-        chosen = select_and_proofread_with_ai(articles)
+        chosen = select_best_articles_with_ai(articles)
         if not chosen:
             print("AI returnerade tomt – använder de 2 första artiklarna som backup.")
             chosen = [
-                {"title": a["title"].rstrip("."), "summary": a["summary"], "link": a["link"]}
+                {
+                    "title": a["title"].rstrip("."),
+                    "summary": trim_to_sentences(a["summary"], max_chars=260),
+                    "link": a["link"],
+                }
                 for a in articles[:2]
             ]
         used_links = [c["link"] for c in chosen if c.get("link")]
