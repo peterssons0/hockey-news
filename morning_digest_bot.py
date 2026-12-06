@@ -75,6 +75,28 @@ def clean_text(raw):
     return re.sub(r"\s+", " ", txt).strip()
 
 
+def trim_to_sentences(text, max_chars=260):
+    txt = clean_text(text)
+    if not txt:
+        return ""
+    sentences = re.findall(r"[^.!?]+[.!?]+(?=\s|$)", txt)
+    if sentences:
+        out = ""
+        for s in sentences:
+            s_clean = s.strip()
+            if not out:
+                out = s_clean
+            elif len(out) + 1 + len(s_clean) <= max_chars:
+                out += " " + s_clean
+            else:
+                break
+        if len(out) >= 25:
+            return out
+    if len(txt) > max_chars:
+        return txt[: max_chars - 1].rsplit(" ", 1)[0].rstrip(" ,;:-–—") + "…"
+    return txt
+
+
 def is_filtered_out(title, summary, link):
     """Filtrerar bort låsta plus-artiklar (✓), speltips/rekar, samlingsartiklar och tunna texter."""
     combined = f"{title} {summary}"
@@ -129,7 +151,7 @@ def detect_league_and_relevance(title, summary, link, tags_text, default_league)
     return False, ""
 
 
-def collect_recent_articles(sent_links, hours_back=28):
+def collect_recent_articles(sent_links, hours_back=26):
     cutoff = now_stockholm() - timedelta(hours=hours_back)
     articles = []
     seen_titles = set()
@@ -177,29 +199,8 @@ def collect_recent_articles(sent_links, hours_back=28):
     return articles
 
 
-def preserve_original_proper_nouns(text, orig_title, orig_summary):
-    """Återställer egennamn från originalet och harmoniserar stavning om rubrik och ingress skiljer sig."""
-    title_caps = re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_title)
-    orig_caps = title_caps + re.findall(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", orig_summary)
-    orig_set = set(orig_caps)
-
-    def repl(match):
-        word = match.group(0)
-        for t_w in title_caps:
-            if t_w != word and len(t_w) == len(word) and sum(a != b for a, b in zip(t_w, word)) == 1:
-                return t_w
-        if word in orig_set:
-            return word
-        for orig_w in orig_caps:
-            if len(orig_w) == len(word) and sum(a != b for a, b in zip(orig_w, word)) == 1:
-                return orig_w
-        return word
-
-    return re.sub(r"\b[A-ZÅÄÖ][a-zåäöéü-]{2,}\b", repl, text)
-
-
 def _pick_groq_model(preferred_model: str) -> str:
-    blocked_substrings = ("guard", "whisper", "playai", "tts", "embedding")
+    blocked_substrings = ("guard", "whisper", "playai", "tts", "embedding", "orpheus")
     if not GROQ_API_KEY:
         return preferred_model
     try:
@@ -228,35 +229,30 @@ def _pick_groq_model(preferred_model: str) -> str:
 
 
 def select_and_proofread_with_ai(articles):
+    """Låter AI:n ENDAST välja ut 3–4 unika nyheter (ingen omskrivning som skapar faktafel)."""
     if not GROQ_API_KEY:
         print("Varning: GROQ_API_KEY saknas!")
         return []
 
     pool = articles[:35]
     articles_block = "\n\n".join(
-        f"[{i}] [{a['league']}] ({a['source']}) Rubrik: {a['title']}\nIngress: {a['summary'][:380]}"
+        f"[{i}] [{a['league']}] ({a['source']}) Rubrik: {a['title']}\nIngress: {a['summary'][:320]}"
         for i, a in enumerate(pool)
     )
 
     prompt = f"""Du är sportredaktör för en svensk hockey-Discord som ENDAST följer SHL och HockeyAllsvenskan.
-Välj ut **2 till 4 unika, rena sportnyheter** från listan nedan (hellre 2–3 helt säkra nyheter än att fylla ut med svaga) och sammanfatta varje vald nyhet på 100 % faktatrogen, felfri svenska.
+Välj ut **3 till 4 unika, viktiga sportnyheter** från listan nedan (en artikel per händelse).
 
 STRIKTA URVALSREGLER:
-1. **ALDRIG SAMMA HÄNDELSE TVÅ GÅNGER:** Om flera artiklar handlar om samma match, samma tränare eller samma spelare, välj ENDAST den bästa och hoppa över resten. Sätt ett unikt `topic_key` (t.ex. `"djurgarden_tranare"`, `"aik_match"`).
-2. **NOLL SKVALLER, SPELTIPS, KRÖNIKOR ELLER NHL-NYHETER:** Hoppa över artiklar om privatliv, spelare som redan spelar i NHL/utomlands utan ny SHL/HA-övergång, speltips, krönikor eller poddar.
-3. **SPRIDNING:** Blanda klubbar och försök få med minst 1–2 artiklar märkta `[HockeyAllsvenskan]` när det finns bra nyheter därifrån.
-
-STRIKTA FAKTA- & SPRÅKREGLER (NOLL TOLERANS FÖR FEL):
-- Skriv **2 korta, raka meningar** per nyhet baserat **ENBART** på det som uttryckligen står i rubrik och ingress.
-- **LÄGG ALDRIG TILL NÅGOT EGET:** Gissa aldrig matchresultat, målskyttar, tabellplaceringar, skadetider eller orsaker som inte står i källtexten.
-- **BLANDA ALDRIG IHOP LAG ELLER SPELARE:** Dubbelkolla att rätt klubb kopplas till rätt händelse (t.ex. vem som vann och vem som förlorade).
-- **RÖR ALDRIG NAMNSTAVNINGAR:** Behåll exakt samma stavning på alla spelar- och klubbnamn som i originaltexten.
+1. **ALDRIG SAMMA HÄNDELSE TVÅ GÅNGER:** Om flera artiklar handlar om samma match, samma tränare eller samma spelare, välj ENDAST en och hoppa över resten. Sätt ett unikt `topic_key` (t.ex. `"knuts_slutar"`, `"larmi_mal"`).
+2. **NOLL SKVALLER, SPELTIPS, KRÖNIKOR ELLER NHL-NYHETER:** Hoppa över artiklar om privatliv, spelare som flyttar mellan utländska klubbar, speltips, krönikor eller poddar.
+3. **SPRIDNING & HOCKEYALLSVENSKAN:** Blanda klubbar och försök få med minst 1–2 nyheter märkta `[HockeyAllsvenskan]` när det finns bra sportnyheter därifrån.
 
 Svara ENDAST med giltig JSON i exakt detta format:
 {{
   "items": [
-    {{"index": 0, "topic_key": "djurgarden_tranare", "title": "Rubrik", "summary": "Kort och faktatrogen sammanfattning"}},
-    {{"index": 4, "topic_key": "aik_skada", "title": "Rubrik", "summary": "Kort och faktatrogen sammanfattning"}}
+    {{"index": 0, "topic_key": "knuts_slutar"}},
+    {{"index": 4, "topic_key": "larmi_mal"}}
   ]
 }}
 
@@ -297,23 +293,15 @@ Artiklar:
                 if topic:
                     used_topics.add(topic)
                 orig = pool[idx]
-                raw_title = item.get("title") or orig["title"]
-                raw_summary = item.get("summary") or orig["summary"]
-                title = preserve_original_proper_nouns(
-                    clean_text(raw_title), orig["title"], orig["summary"]
-                ).rstrip(".")
-                summary = preserve_original_proper_nouns(
-                    clean_text(raw_summary), orig["title"], orig["summary"]
-                )
                 chosen.append({
-                    "title": title,
-                    "summary": summary,
+                    "title": orig["title"].rstrip("."),
+                    "summary": trim_to_sentences(orig["summary"], max_chars=260),
                     "league": orig["league"],
                     "link": orig["link"],
                 })
         return chosen[:4]
     except Exception as exc:
-        print(f"Groq-fel vid urval/korrektur: {exc}")
+        print(f"Groq-fel vid urval: {exc}")
         return []
 
 
@@ -322,8 +310,6 @@ def format_digest(chosen_items):
     for item in chosen_items:
         title = item["title"]
         body = item["summary"]
-        if len(body) > 360:
-            body = body[:357].rsplit(" ", 1)[0] + "…"
         if body:
             blocks.append(f"• **{title}**\n{body}")
         else:
@@ -348,7 +334,7 @@ def post_digest_embed(digest_text, today_date):
         "footer": {"text": "Hockeysverige, Expressen Hockey & HockeyNews"},
     }
 
-    r = requests.post(WEBHOOK_URL, json={"embeds": [embed]}, timeout=15)
+    r = requests.post(WEBHOOK_URL.strip(), json={"embeds": [embed]}, timeout=15)
     r.raise_for_status()
 
 
@@ -374,7 +360,7 @@ def run():
     if not articles:
         digest = "God morgon! Det var helt lugnt på SHL- och HockeyAllsvenskan-fronten senaste dygnet."
     else:
-        chosen = select_best_articles_with_ai(articles)
+        chosen = select_and_proofread_with_ai(articles)
         if not chosen:
             print("AI returnerade tomt – använder de 2 första artiklarna som backup.")
             chosen = [
