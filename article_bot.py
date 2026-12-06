@@ -45,6 +45,7 @@ SKIP_TRANSFER_COACH_WORDS = [
 HARD_NOISE_WORDS = [
     "nhl", "ahl", "tre kronor", "jvm", "damkronorna", "sdhl", "u18",
     "sänkte", "besegrade", "vann mot", "förlorade", "inför matchen",
+    "serieledare", "serieledning", "krossade", "överkörde",
     "fann kärleken", "kärlekslycka", "lagfesten", "bröllop", "bebislycka",
 ]
 
@@ -93,6 +94,14 @@ def clean_text(raw):
     txt = re.sub(r"\.\.\.+", "…", txt)
     txt = re.sub(r"\s+([.,!?])", r"\1", txt)
     return re.sub(r"\s+", " ", txt).strip()
+
+
+def clean_post_copy(text):
+    text = re.sub(r"\s+i Allsvenskan\b", " i HockeyAllsvenskan", text)
+    text = re.sub(r"\bAllsvenskan\b", "HockeyAllsvenskan", text)
+    text = re.sub(r"\bHockeyAllsvenskanAllsvenskan\b", "HockeyAllsvenskan", text)
+    text = re.sub(r"!+", ".", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def entry_stockholm_dt(entry):
@@ -203,28 +212,27 @@ AKTUELL SERIEINDELNING 2026/2027 (FÖLJ DENNA STRIKT):
 - HockeyAllsvenskan-lag (14 st): {ha_str}
 (Björklöven spelar i SHL. Leksand och MoDo spelar i HockeyAllsvenskan.)
 
-Nedan får du artiklar från dagen. Din uppgift är att välja ut DEN MEST INTRESSANTA OCH RELEVANTA hockeynyheten att posta – eller svara med chosen_index = -1 om INGEN artikel håller måttet.
+Välj ut DEN MEST INTRESSANTA OCH RELEVANTA hockeynyheten att posta – eller svara med chosen_index = -1 om INGEN artikel håller måttet.
 
 VAD SOM RÄKNAS SOM VIKTIGT & LÄSVÄRT:
 - Skadebesked, tunga avbräck eller viktiga comebacker.
 - Avstängningar, disciplinärenden, domardebatt eller heta utspel mellan tränare/spelare.
 - Formkriser, krismöten, taktiska förändringar, kedjeändringar eller power ranking / maktranking.
-- Nyheter om topplag, heta publiklag eller matcher/besked som har stor sportslig påverkan i SHL eller HockeyAllsvenskan.
-- Behandla alla klubbar i SHL och HockeyAllsvenskan likvärdigt – ge gärna extra uppmärksamhet åt tunga `[HockeyAllsvenskan]`-nyheter när de sticker ut så inte bara SHL dominerar.
+- Nyheter med tydligt snackvärde i SHL eller HockeyAllsvenskan (inte vanliga matchresultat eller tabellägen).
 
 VAD DU ALLTID SKA RATTA BORT (sätt chosen_index = -1 om bara sådana finns):
 - Privatliv, kärleksliv, relationer, festskvaller eller kändisartiklar.
 - Speltips, oddsförslag eller rekar.
 - Rena övergångar, nyförvärv, utlåningar eller tränarsparkningar (hanteras redan av en separat transferbot).
-- Tunna klickbeten eller utfyllnadsartiklar utan verkligt sportsligt nyhetsvärde.
+- Vanliga matchreferat/resultatnotiser eller tunna klickbeten utan verkligt snackvärde.
 
 OM DU VÄLJER EN ARTIKEL:
-- Skriv `post_text`: ett snabbt, kaxigt och lättläst snackisinlägg på svenska (2–3 korta meningar) med naturlig snacketon och glimt i ögat.
-- Utan rubrik, utan länk, utan standardfraser som "vad säger ni i chatten" och utan klyschor eller många emojis.
-- **FAKTAREGLER:** Hitta inte på fakta, ändra inte tidsramar ("året ut" måste förbli "året ut"), gissa aldrig spelarpositioner (back/forward/målvakt) om det inte står i underlaget och ändra aldrig stavningen på namn.
+- Skriv `post_text`: en kort, saklig och lättläst sammanfattning på svenska (1–2 korta meningar) utan klyschor, utan utropstecken och utan utfyllnadsfraser som "Det blir tufft för resten av ligan!".
+- Skriv alltid fullständigt "HockeyAllsvenskan" (aldrig bara "Allsvenskan").
+- **FAKTAREGLER:** Hitta inte på fakta, ändra inte tidsramar, gissa aldrig spelarpositioner om det inte står i underlaget och ändra aldrig stavningen på namn.
 
 Svara ENDAST med giltig JSON i exakt detta format:
-{{"chosen_index": 0, "reason": "kort motivering", "post_text": "Din snackistext här..."}}
+{{"chosen_index": 0, "reason": "kort motivering", "post_text": "Kort och saklig text..."}}
 eller om ingen passar:
 {{"chosen_index": -1, "reason": "Ingen sportsligt relevant nyhet", "post_text": ""}}
 
@@ -240,7 +248,7 @@ Artiklar:
     payload = {
         "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.35,
+        "temperature": 0.2,
         "response_format": {"type": "json_object"},
     }
 
@@ -262,26 +270,37 @@ Artiklar:
         text = parsed.get("post_text", "").strip()
         text = re.sub(r"^\*\*.*?\*\*\s*\n+", "", text)
         text = preserve_original_proper_nouns(text, chosen["title"], chosen["summary"])
+        text = clean_post_copy(text)
         if not text:
             return None
+
+        embed = {
+            "author": {"name": f"📰 {chosen['league'].upper()}"},
+            "title": chosen["title"],
+            "url": chosen["link"],
+            "description": text,
+            "color": 15105570 if chosen["league"] == "SHL" else 3447003,
+            "footer": {"text": f"Källa: {chosen['source']}"},
+        }
 
         print(f"AI valde [{idx}] [{chosen['league']}] '{chosen['title']}' – Skäl: {reason}")
         return {
             "url_id": chosen["url_id"],
             "title": chosen["title"],
-            "message": f"{text}\n{chosen['link']}",
+            "embed": embed,
         }
     except Exception as exc:
         print(f"Groq-fel vid urval/omskrivning: {exc}")
         return None
 
 
-def post_to_channel(message_text):
-    if not WEBHOOK_URL:
+def post_to_channel(embed):
+    webhook = (WEBHOOK_URL or "").strip()
+    if not webhook:
         print("Varning: DISCORD_NEWS_WEBHOOK_URL saknas!")
         return False
     try:
-        r = requests.post(WEBHOOK_URL, json={"content": message_text}, timeout=15)
+        r = requests.post(webhook, json={"embeds": [embed]}, timeout=15)
         r.raise_for_status()
         return True
     except Exception as exc:
@@ -367,7 +386,7 @@ def run():
     elif candidates:
         print(f"Hittade {len(candidates)} osedda snackiskandidater från senaste {LOOKBACK_HOURS} timmarna.")
         result = pick_and_write_with_ai(candidates)
-        if result and post_to_channel(result["message"]):
+        if result and post_to_channel(result["embed"]):
             state["urls"].add(result["url_id"])
             state["count"] += 1
             state["last_post_at"] = now_dt.isoformat()
