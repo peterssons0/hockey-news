@@ -20,12 +20,14 @@ STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 LEAGUES = [
     {
         "name": "SHL",
+        "priority": 1,
         "schedule_url": "https://stats.swehockey.se/ScheduleAndResults/Schedule/20961",
         "standings_url": "https://stats.swehockey.se/ScheduleAndResults/Standings/20961",
         "scoring_url": "https://stats.swehockey.se/Players/Statistics/ScoringLeaders/20961",
     },
     {
         "name": "HockeyAllsvenskan",
+        "priority": 2,
         "schedule_url": "https://stats.swehockey.se/ScheduleAndResults/Schedule/20962",
         "standings_url": "https://stats.swehockey.se/ScheduleAndResults/Standings/20962",
         "scoring_url": "https://stats.swehockey.se/Players/Statistics/ScoringLeaders/20962",
@@ -134,7 +136,8 @@ def clean_generated_text(text):
     text = re.sub(r"\b(Expressen Hockey|Hockeysverige|Sportbladet Hockey|Sportbladet|HockeyNews|SVT Sport)\b", "", text, flags=re.I)
     text = re.sub(r"\bLeksands\b(?!\s+(IF|målvakt|back|forward|tränare|kapten|powerplay|boxplay|defensiv|offensiv|form|fans|supportrar|lag))", "Leksand", text)
     text = re.sub(r"\bÖstersunds\b(?!\s+(IK|målvakt|back|forward|tränare|kapten|lag))", "Östersund", text)
-    text = re.sub(r"\bnedsläppszonen\b", "kvalstrecket", text, flags=re.I)
+    text = re.sub(r"\ben bortaresultat\b", "ett bortafacit", text, flags=re.I)
+    text = re.sub(r"\bkom precis efter\b", "kommer närmast från", text, flags=re.I)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
@@ -335,6 +338,7 @@ def fetch_league_schedule_data(league_cfg):
                 upcoming.append({
                     "key": key,
                     "league": league_cfg["name"],
+                    "priority": league_cfg["priority"],
                     "home": home,
                     "away": away,
                     "match_date": current_date,
@@ -554,37 +558,6 @@ def find_team_top_players(team_name, players, limit=2):
     return out
 
 
-def fetch_article_body(url: str) -> str:
-    if not url:
-        return ""
-    skip_phrases = (
-        "annons", "prenumerera", "logga in", "skapa konto", "cookies",
-        "nyhetsbrev", "följ oss", "läs också", "relaterade artiklar",
-        "svenska spel", "odds", "18+", "speltips", "systemförslag",
-        "expertens", "spelvärd", "hockeyettan"
-    )
-    try:
-        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-        if not r.ok:
-            return ""
-        soup = BeautifulSoup(r.text, "html.parser")
-        container = soup.find("article") or soup
-        paragraphs = []
-        for p in container.find_all("p"):
-            txt = clean_text(p.get_text(" ", strip=True))
-            low = txt.lower()
-            if len(txt) < 45:
-                continue
-            if any(sp in low for sp in skip_phrases):
-                continue
-            paragraphs.append(txt)
-            if len(" ".join(paragraphs)) >= 500:
-                break
-        return " ".join(paragraphs)[:550]
-    except Exception:
-        return ""
-
-
 def load_recent_articles():
     articles = []
     for feed_info in RSS_FEEDS:
@@ -629,19 +602,10 @@ def find_matching_quotes(home, away, articles):
             matched.append(art)
 
     matched.sort(key=lambda a: (-a["kw_hits"], -len(a["summary"])))
-    top_articles = matched[:3]
-    enriched = []
-    for a in top_articles:
-        body = fetch_article_body(a.get("link", ""))
-        detail = body if len(body) > len(a["summary"]) else a["summary"]
-        if any(b in detail.lower() for b in BETTING_EXCLUDE_TERMS):
-            detail = a["summary"]
-        enriched.append({
-            "source": a["source"],
-            "title": a["title"],
-            "summary": detail[:550],
-        })
-    return enriched
+    return [
+        {"source": a["source"], "title": a["title"], "summary": a["summary"][:320]}
+        for a in matched[:2]
+    ]
 
 
 def score_interesting_match(match, articles):
@@ -695,20 +659,19 @@ def _pick_groq_model(preferred_model: str) -> str:
         return preferred_model
 
 
-def generate_short_take(home_short, away_short, league, facts_str):
-    """Genererar en kort, knivskarp och 100 % faktatrogen inför-text (2–3 meningar, max 60 ord)."""
+def generate_short_take(home_short, away_short, league, facts_str, has_news):
+    """Genererar ENDAST 1–2 korta, idiomatiska meningar utan att upprepa siffrorna i punktlistan."""
     if not GROQ_API_KEY:
         return ""
 
     prompt = (
-        f"Skriv en rapp, saklig och 100 % faktatrogen inför-analys på **2–3 korta meningar (max 60 ord)** "
+        f"Skriv **1–2 korta, välformulerade meningar (max 38 ord)** som sportslig ingress "
         f"inför {home_short} – {away_short} i {league}.\n\n"
-        "ABSOLUTA REGLER (BRYT ALDRIG DESSA):\n"
-        "1. GISSA ALDRIG NÅGONTING. Skriv bara om sådant som uttryckligen står i FAKTA nedan.\n"
-        "2. Använd ALDRIG smeknamn, podd-skämt eller talspråk – skriv seriös sportjournalistik.\n"
-        "3. Blanda ALDRIG ihop totalt antal spelade matcher med antalet hemma-/bortamatcher.\n"
-        "4. Rabbla inte bara upp punktlistan igen – sammanfatta vad som står på spel (t.ex. formkurva, hemma-/bortastyrka, revansch eller truppläge).\n"
-        "5. Inga rubriker och inga punktlistor.\n\n"
+        "STRIKTA REGLER:\n"
+        "1. UPPREPA INTE exakta tabellsiffror, matchresultat eller V-F-rader som redan står i listan ovanför.\n"
+        "2. Skriv felfri, naturlig svenska (skriv aldrig 'bortaresultat' eller 'kom precis efter').\n"
+        "3. Lyft enbart matchbilden eller nyhetsläget (t.ex. tabellbetydelse, revanschlusta eller skade-/truppläge) baserat strikt på FAKTA.\n"
+        "4. Inga rubriker, inga punktlistor, inga gissningar.\n\n"
         f"FAKTA:\n{facts_str}"
     )
 
@@ -723,7 +686,7 @@ def generate_short_take(home_short, away_short, league, facts_str):
             json={
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.1,
+                "temperature": 0.15,
             },
             timeout=20,
         )
@@ -743,151 +706,4 @@ def build_match_message(
     home_short = short_team_name(match["home"])
     away_short = short_team_name(match["away"])
     league = match["league"]
-    clock_only = match["start_time"].split(" ")[-1]
-
-    home_bits = [b for b in [home_stat_obj["summary"], home_rec] if b]
-    away_bits = [b for b in [away_stat_obj["summary"], away_rec] if b]
-
-    facts_lines = [
-        f"- Hemmalag {home_short}: {', '.join(home_bits) or 'tabellinfo saknas'}"
-        + (f", senaste 5: {home_form}" if home_form else ""),
-        f"- Bortalag {away_short}: {', '.join(away_bits) or 'tabellinfo saknas'}"
-        + (f", senaste 5: {away_form}" if away_form else ""),
-    ]
-    if h2h_str:
-        facts_lines.append(f"- Tidigare möten denna säsong: {h2h_str}")
-    if home_leaders:
-        facts_lines.append(f"- Poängbästa spelare i {home_short}: {', '.join(home_leaders)}")
-    if away_leaders:
-        facts_lines.append(f"- Poängbästa spelare i {away_short}: {', '.join(away_leaders)}")
-    if quotes:
-        for q in quotes[:2]:
-            facts_lines.append(f"- Sportnyhet: {q['title']} – {q['summary'][:220]}")
-
-    facts_str = "\n".join(facts_lines)
-    ai_take = generate_short_take(home_short, away_short, league, facts_str)
-
-    lines = [
-        f"🏒 **Omgångens match ({league}): {home_short} – {away_short}** | Nedsläpp {clock_only}",
-        "",
-        f"🏠 **{home_short}** — {', '.join(home_bits) or 'Tabellinfo saknas'}",
-    ]
-    if home_form:
-        lines.append(f"└ Form: `{home_form}`")
-    if home_leaders:
-        lines.append(f"└ Poängbäst: {', '.join(home_leaders)}")
-
-    lines.append("")
-    lines.append(f"✈️ **{away_short}** — {', '.join(away_bits) or 'Tabellinfo saknas'}")
-    if away_form:
-        lines.append(f"└ Form: `{away_form}`")
-    if away_leaders:
-        lines.append(f"└ Poängbäst: {', '.join(away_leaders)}")
-
-    if h2h_str:
-        lines.append("")
-        lines.append(f"⚔️ **Tidigare möten:** {h2h_str}")
-
-    if ai_take:
-        lines.append("")
-        lines.append(f"💬 **Inför nedsläpp:** {ai_take}")
-
-    return "\n".join(lines)
-
-
-def post_to_channel(content):
-    webhook = (MATCH_WEBHOOK_URL or "").strip()
-    if not webhook:
-        print("Varning: ingen webhook satt för matchanalys.")
-        return False
-    content = (content or "").strip()
-    if not content:
-        return False
-    if len(content) > 1950:
-        content = content[:1947].rsplit(" ", 1)[0] + "…"
-        if content.count("**") % 2 != 0:
-            content += "**"
-    try:
-        r = requests.post(webhook, json={"content": content}, timeout=15)
-        if not r.ok:
-            print(f"Discord HTTP {r.status_code}: {r.text[:400]}")
-            return False
-        return True
-    except Exception as exc:
-        print(f"Kunde inte posta matchanalys till Discord: {exc}")
-        return False
-
-
-def hours_until_match(start_time_str):
-    naive_dt = datetime.strptime(start_time_str, "%Y-%m-%d %H:%M")
-    match_dt = naive_dt.replace(tzinfo=STOCKHOLM_TZ)
-    return (match_dt - now_stockholm()).total_seconds() / 3600.0
-
-
-def run():
-    state = load_seen_matches()
-    seen_set = set(state["matches"])
-    rounds_posted_set = set(state.get("rounds_posted", []))
-    articles = load_recent_articles()
-
-    for league_cfg in LEAGUES:
-        league_name = league_cfg["name"]
-        matches, played = fetch_league_schedule_data(league_cfg)
-        unseen = [m for m in matches if m["key"] not in seen_set]
-        if not unseen:
-            print(f"[{league_name}] Ingen ny match att posta.")
-            continue
-
-        nearest_date = unseen[0]["match_date"]
-        round_token = f"{league_name}|{nearest_date}"
-        if round_token in rounds_posted_set:
-            print(f"[{league_name}] Omgången {nearest_date} är redan postad.")
-            continue
-
-        round_candidates = [m for m in unseen if m["match_date"] == nearest_date]
-        ranked = sorted(
-            round_candidates,
-            key=lambda m: (-score_interesting_match(m, articles), m["sort_dt"]),
-        )
-        best_match = ranked[0]
-
-        hrs_left = hours_until_match(best_match["start_time"])
-        if hrs_left > 11.0:
-            print(
-                f"[{league_name}] Nästa match är {best_match['home']} – {best_match['away']} "
-                f"({best_match['start_time']}), {hrs_left:.1f}h kvar – väntar till senare."
-            )
-            continue
-
-        standings_rows = fetch_team_standings(league_cfg["standings_url"])
-        scoring_players = fetch_scoring_leaders(league_cfg["scoring_url"])
-
-        home_stat_obj = get_team_stat_obj(best_match["home"], standings_rows)
-        away_stat_obj = get_team_stat_obj(best_match["away"], standings_rows)
-        home_leaders = find_team_top_players(best_match["home"], scoring_players, limit=2)
-        away_leaders = find_team_top_players(best_match["away"], scoring_players, limit=2)
-        home_form, home_rec, _ = summarize_team_form_and_splits(best_match["home"], played, limit=5)
-        away_form, _, away_rec = summarize_team_form_and_splits(best_match["away"], played, limit=5)
-        h2h_str = summarize_head_to_head(best_match["home"], best_match["away"], played)
-
-        quotes = find_matching_quotes(best_match["home"], best_match["away"], articles)
-
-        msg = build_match_message(
-            best_match, quotes, home_stat_obj, away_stat_obj,
-            home_leaders, away_leaders, home_form, away_form,
-            home_rec, away_rec, h2h_str
-        )
-        if post_to_channel(msg):
-            state["matches"].append(best_match["key"])
-            state["rounds_posted"].append(round_token)
-            seen_set.add(best_match["key"])
-            rounds_posted_set.add(round_token)
-            save_seen_matches(state)
-            print(
-                f"[{league_name}] Postade omgångens match ({best_match['start_time']}): "
-                f"{best_match['home']} mot {best_match['away']}"
-            )
-
-
-if __name__ == "__main__":
-    run()
+    clock_only = match["
