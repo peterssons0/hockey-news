@@ -17,6 +17,8 @@ STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 MAX_POSTS_PER_DAY = 2
 COOLDOWN_MINUTES = 150
 LOOKBACK_HOURS = 14
+ACTIVE_HOUR_START = 6
+ACTIVE_HOUR_END = 22
 
 RSS_FEEDS = [
     {"source": "Hockeysverige", "url": "https://hockeysverige.se/feed/"},
@@ -311,6 +313,12 @@ def post_to_channel(embed):
 def run():
     state = load_state()
     now_dt = now_stockholm()
+    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+
+    if not is_manual and not (ACTIVE_HOUR_START <= now_dt.hour < ACTIVE_HOUR_END):
+        print(f"Utanför aktiv tid ({now_dt.strftime('%H:%M')}, aktivt {ACTIVE_HOUR_START:02d}:00–{ACTIVE_HOUR_END:02d}:00).")
+        return
+
     current_day = now_dt.strftime("%Y-%m-%d")
     if state["date"] != current_day:
         state["date"] = current_day
