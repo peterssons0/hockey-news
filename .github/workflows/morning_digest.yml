@@ -2,7 +2,9 @@ name: Morgonkollen (Gårdagens nyheter)
 
 on:
   schedule:
-    - cron: '52 5 * * *'
+    - cron: '13 6 * * *'
+    - cron: '37 7 * * *'
+    - cron: '41 8 * * *'
   workflow_dispatch:
 
 permissions:
